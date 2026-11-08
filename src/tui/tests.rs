@@ -301,13 +301,22 @@ fn preview_worker_and_conversion_use_the_same_blit_event_loop() {
         .unwrap()
         .contains("\x1b_Ga=t,"));
 
-    let config = ui.config().config.clone();
-    ui.app.state = AppState::Processing(ProgressState::new(config.output_format));
-    process_files(vec![input], config, output.clone(), ui.app.tx.clone());
-    ui.step(Input::None);
-    ui.step(Input::None);
+    let mut config = ui.config().config.clone();
+    for format in [OutputFormat::Cbz, OutputFormat::Mobi] {
+        config.output_format = format;
+        ui.app.state = AppState::Processing(ProgressState::new(format));
+        process_files(
+            vec![input.clone()],
+            config.clone(),
+            output.clone(),
+            ui.app.tx.clone(),
+        );
+        ui.step(Input::None);
+        ui.step(Input::None);
+        assert!(matches!(&ui.app.state, AppState::Processing(state) if state.is_complete()));
+        assert!(ui.context.renderer().plain_text().contains("1/1 complete"));
+    }
     let archive = zip::ZipArchive::new(File::open(output.join("book.cbz")).unwrap()).unwrap();
     assert_eq!(archive.len(), 2);
-    assert!(matches!(&ui.app.state, AppState::Processing(state) if state.is_complete()));
-    assert!(ui.context.renderer().plain_text().contains("1/1 complete"));
+    assert!(output.join("book.mobi").exists());
 }

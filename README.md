@@ -39,6 +39,8 @@ comically is a blazing fast manga & comic optimizer built specifically for e-ink
 | alice in borderland | 9 | 3,064 | 4.5gb | 55s (56 page/s) | 1m 17s (40 page/s) |
 | naruto | 72 | 12,849 | 17.5gb | 4m (54 page/s) | 5m 34s (38 page/s) |
 
+the mobi timings above used the previous kindlegen converter.
+
 > for comparison: [kindle comic converter](https://github.com/ciromattia/kcc) takes 8+ minutes for alice in borderland and 29 minutes for naruto (5-6x slower) 
 
 ## prerequisites
@@ -51,9 +53,6 @@ interface colors follow your terminal's theme.
 
 ### rust
 see https://www.rust-lang.org/tools/install
-
-### kindlegen (for awz3/mobi output)
-on windows and macos, install [kindle previewer 3](https://www.amazon.com/Kindle-Previewer/b?ie=UTF8&node=21381691011). kindlegen is automatically included.
 
 ## installation
 
@@ -78,10 +77,12 @@ defaults to current directory if no path provided. output defaults to `{director
 
 ### output formats
 
-- **awz3/mobi** - amazon kindle format [requires kindlegen](#kindlegen-for-awz3mobi-output)
+- **mobi** - native dual MOBI7/KF8 for kindle, including HD images, with no external converter
 - **epub** - universal e-reader format
 - **cbz** - comic book archive (processed/optimized)
 
 ## acknowledgements
+
+the native kindle writer adapts the comic format structures from [kindling](https://github.com/ciscoriordan/kindling). see [third party notices](THIRD_PARTY_NOTICES).
 
 *inspired by the excellent work of [Kindle Comic Converter](https://github.com/ciromattia/kcc)*

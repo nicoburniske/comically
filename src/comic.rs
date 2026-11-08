@@ -11,8 +11,7 @@ use crate::Event;
 #[derive(Debug, Clone, Copy)]
 pub enum ComicStage {
     Process,
-    Package, // Building the output format (EPUB/CBZ)
-    Convert, // Converting EPUB to MOBI (only for MOBI output)
+    Package,
 }
 
 impl std::fmt::Display for ComicStage {
@@ -20,7 +19,6 @@ impl std::fmt::Display for ComicStage {
         match self {
             ComicStage::Process => write!(f, "process"),
             ComicStage::Package => write!(f, "package"),
-            ComicStage::Convert => write!(f, "convert"),
         }
     }
 }
@@ -28,20 +26,12 @@ impl std::fmt::Display for ComicStage {
 impl OutputFormat {
     pub fn stage_weight(&self, stage: ComicStage) -> f64 {
         match (self, stage) {
-            // MOBI format weights
             (OutputFormat::Mobi, ComicStage::Process) => 0.5,
-            (OutputFormat::Mobi, ComicStage::Package) => 0.05, // EPUB building
-            (OutputFormat::Mobi, ComicStage::Convert) => 0.4,  // EPUB to MOBI conversion
-
-            // EPUB format weights
+            (OutputFormat::Mobi, ComicStage::Package) => 0.5,
             (OutputFormat::Epub, ComicStage::Process) => 0.8,
-            (OutputFormat::Epub, ComicStage::Package) => 0.1, // EPUB building
-            (OutputFormat::Epub, ComicStage::Convert) => 0.0, // Not used
-
-            // CBZ format weights
+            (OutputFormat::Epub, ComicStage::Package) => 0.2,
             (OutputFormat::Cbz, ComicStage::Process) => 0.85,
-            (OutputFormat::Cbz, ComicStage::Package) => 0.05, // CBZ building
-            (OutputFormat::Cbz, ComicStage::Convert) => 0.0,  // Not used
+            (OutputFormat::Cbz, ComicStage::Package) => 0.15,
         }
     }
 }

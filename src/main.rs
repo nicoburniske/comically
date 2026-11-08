@@ -10,7 +10,7 @@ mod tui;
 use anyhow::Context;
 use clap::Parser;
 
-use std::{env, path::PathBuf};
+use std::path::PathBuf;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 use crate::comic::ProgressEvent;
@@ -69,20 +69,6 @@ fn main() -> anyhow::Result<()> {
         tracing_subscriber::registry()
             .with(tracing_error::ErrorLayer::default())
             .init();
-    }
-
-    if cfg!(target_os = "macos") {
-        let additional_paths = [
-            "/Applications/Kindle Comic Creator/Kindle Comic Creator.app/Contents/MacOS",
-            "/Applications/Kindle Previewer 3.app/Contents/lib/fc/bin/",
-        ];
-
-        let current_path = env::var("PATH").unwrap_or_default();
-        let new_path = additional_paths
-            .iter()
-            .fold(current_path, |acc, &path| format!("{}:{}", acc, path));
-
-        env::set_var("PATH", new_path);
     }
 
     tui::run(args.directory, args.output)

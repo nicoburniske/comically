@@ -196,14 +196,7 @@ impl ProgressState {
             .child()
             .item(flex::item().height(Sizing::fixed(1)))
             .layout(flex::row().gap(2));
-        for stage in [
-            ComicStage::Process,
-            ComicStage::Package,
-            ComicStage::Convert,
-        ] {
-            if matches!(stage, ComicStage::Convert) && self.output_format != OutputFormat::Mobi {
-                continue;
-            }
+        for stage in [ComicStage::Process, ComicStage::Package] {
             legend
                 .child()
                 .insert(Text::new(format_args!("██ {stage}")).color(stage_color(stage)));
@@ -279,10 +272,6 @@ impl ComicState {
                 let completed = match stage {
                     ComicStage::Process => 0.0,
                     ComicStage::Package => format.stage_weight(ComicStage::Process),
-                    ComicStage::Convert => {
-                        format.stage_weight(ComicStage::Process)
-                            + format.stage_weight(ComicStage::Package)
-                    }
                 };
                 (completed + format.stage_weight(stage) * progress / 100.0).clamp(0.0, 1.0)
             }
@@ -304,7 +293,6 @@ fn stage_color(stage: ComicStage) -> Color {
     match stage {
         ComicStage::Process => Color::MAGENTA,
         ComicStage::Package => Color::GREEN,
-        ComicStage::Convert => Color::BLUE,
     }
 }
 

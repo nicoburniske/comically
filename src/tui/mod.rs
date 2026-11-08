@@ -4,7 +4,7 @@ mod progress;
 mod splash;
 mod utils;
 
-use crate::{comic::OutputFormat, pipeline::process_files, Event};
+use crate::{pipeline::process_files, Event};
 use blit::{Id, Input, Key};
 use blit_tui::{
     color::Color,
@@ -198,20 +198,6 @@ impl App {
             );
         if start {
             if let AppState::Config(state) = &self.state {
-                if state.config.output_format == OutputFormat::Mobi
-                    && !crate::mobi_converter::is_kindlegen_available()
-                {
-                    self.state = AppState::Error(ErrorInfo::error(
-                        "KindleGen not installed",
-                        "install Kindle Previewer 3 and make sure KindleGen is in your PATH",
-                        Some(
-                            "https://www.amazon.com/Kindle-Previewer/b?ie=UTF8&node=21381691011"
-                                .into(),
-                        ),
-                    ));
-                    root.request_frame();
-                    return;
-                }
                 let files = state
                     .files
                     .iter()
