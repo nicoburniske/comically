@@ -108,16 +108,6 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    pub fn cycle(&self) -> Self {
-        match self {
-            ImageFormat::Jpeg { .. } => ImageFormat::Png {
-                compression: PngCompression::Default,
-            },
-            ImageFormat::Png { .. } => ImageFormat::WebP { quality: 85 },
-            ImageFormat::WebP { .. } => ImageFormat::Jpeg { quality: 85 },
-        }
-    }
-
     pub fn extension(&self) -> &'static str {
         match self {
             ImageFormat::Jpeg { .. } => "jpg",
@@ -151,16 +141,6 @@ impl ImageFormat {
                     }
                 };
             }
-        }
-    }
-}
-
-impl PngCompression {
-    pub fn cycle(&self) -> Self {
-        match self {
-            PngCompression::Fast => PngCompression::Default,
-            PngCompression::Default => PngCompression::Best,
-            PngCompression::Best => PngCompression::Fast,
         }
     }
 }

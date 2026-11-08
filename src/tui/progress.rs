@@ -1,596 +1,366 @@
-use ratatui::{
-    buffer::Buffer,
-    crossterm::event::{self, KeyEvent, MouseEvent, MouseEventKind},
-    layout::{Alignment, Constraint, Layout, Rect},
-    style::{Color, Style, Stylize},
-    text::Span,
-    widgets::{Block, Gauge, Padding, Paragraph, StatefulWidget, Widget},
+use super::utils::panel;
+use crate::comic::{ComicStage, ComicStatus, OutputFormat, ProgressEvent};
+use blit::{Animation, AnimationOptions, Key};
+use blit_tui::{
+    atom::Gauge,
+    color::Color,
+    layout::{flex, Align, Sizing},
+    text::{HorizontalAlign, TextOptions},
+    widget::{Block, ScrollState, Text, UniformList},
+    BoundsClip, Ui,
 };
 use std::time::{Duration, Instant};
-
-use crate::{
-    comic::{ComicStage, ComicStatus, OutputFormat, ProgressEvent},
-    tui::{
-        render_title,
-        utils::{themed_block, themed_block_title},
-        Theme,
-    },
-};
 
 pub struct ProgressState {
     start: Instant,
     comics: Vec<ComicState>,
     complete: Option<Duration>,
-    scroll_offset: usize,
-    pub theme: Theme,
-    pub output_format: OutputFormat,
+    scroll: ScrollState,
+    output_format: OutputFormat,
 }
 
-#[derive(Debug)]
 struct ComicState {
     title: String,
-    status: Vec<ComicStatus>,
-    timings: StageTimings,
-    image_processing_start: Option<Instant>,
+    status: ComicStatus,
+    timings: Vec<(ComicStage, Duration)>,
     images_processed: usize,
     total_images: usize,
 }
 
-#[derive(Debug, Clone)]
-pub struct StageTimings {
-    stages: Vec<StageMetrics>,
-}
-
-impl StageTimings {
-    pub fn add_stage(&mut self, stage: ComicStage, duration: Duration) {
-        self.stages.push(StageMetrics { stage, duration });
-    }
-
-    pub fn new() -> Self {
-        Self { stages: Vec::new() }
-    }
-
-    pub fn total(&self) -> Duration {
-        self.stages.iter().map(|s| s.duration).sum()
-    }
-}
-
-#[derive(Debug, Clone)]
-struct StageMetrics {
-    stage: ComicStage,
-    duration: Duration,
-}
-
-impl ComicState {
-    fn current_status(&self) -> &ComicStatus {
-        self.status
-            .iter()
-            .rev()
-            .find(|status| {
-                !matches!(
-                    status,
-                    ComicStatus::StageCompleted { .. }
-                        | ComicStatus::ImageProcessingComplete { .. }
-                )
-            })
-            .unwrap()
-    }
-}
-
 impl ProgressState {
-    pub fn new(theme: Theme, output_format: OutputFormat) -> Self {
+    pub fn new(output_format: OutputFormat) -> Self {
         Self {
             start: Instant::now(),
             comics: Vec::new(),
             complete: None,
-            scroll_offset: 0,
-            theme,
+            scroll: ScrollState::new(),
             output_format,
+        }
+    }
+
+    pub fn show(&mut self, ui: Ui<'_>) {
+        let mut column = ui.layout(flex::column().align(Align::Stretch));
+        let successful = self
+            .comics
+            .iter()
+            .filter(|comic| matches!(comic.status, ComicStatus::Success))
+            .count();
+        let failed = self
+            .comics
+            .iter()
+            .filter(|comic| matches!(comic.status, ComicStatus::Failed { .. }))
+            .count();
+        let ratio = self
+            .comics
+            .iter()
+            .map(|comic| comic.ratio(self.output_format))
+            .sum::<f64>()
+            / self.comics.len().max(1) as f64;
+        let elapsed = self.complete.unwrap_or_else(|| self.start.elapsed());
+        column
+            .child()
+            .item(flex::item().height(Sizing::fixed(3)))
+            .build(|ui: Ui<'_>| {
+                let mut summary = ui.layout(flex::column().pad(1).align(Align::Stretch));
+                summary.insert(panel("progress"));
+                summary.child().build(|ui: Ui<'_>| {
+                    gauge(
+                        ui,
+                        ratio,
+                        format_args!(
+                            "{successful}/{} complete · {failed} failed ({:.1}s)",
+                            self.comics.len(),
+                            elapsed.as_secs_f64()
+                        ),
+                        Color::CYAN,
+                    )
+                });
+            });
+        {
+            let mut list = column
+                .child()
+                .item(flex::item().grow())
+                .layout(flex::column().pad(1).align(Align::Stretch));
+            list.insert(panel("files / status / total"));
+            list.child().item(flex::item().grow()).build(
+                UniformList::new(&mut self.scroll, self.comics.iter())
+                    .clip(BoundsClip)
+                    .build_scrollbar(
+                        |ui: Ui<'_>, comic| {
+                            let mut row = ui.layout(flex::row().align(Align::Stretch).gap(1));
+                            row.child()
+                                .item(flex::item().width(Sizing::percent(0.25)))
+                                .insert(Text::new(&comic.title));
+                            row.child().item(flex::item().width(Sizing::grow())).build(
+                                |ui: Ui<'_>| match &comic.status {
+                                    ComicStatus::Waiting => {
+                                        gauge(ui, 0.0, format_args!("waiting"), Color::DARK_GRAY)
+                                    }
+                                    ComicStatus::Progress {
+                                        stage,
+                                        progress,
+                                        start,
+                                    } => gauge(
+                                        ui,
+                                        progress / 100.0,
+                                        format_args!(
+                                            "{stage} {:.1}s",
+                                            start.elapsed().as_secs_f64()
+                                        ),
+                                        stage_color(*stage),
+                                    ),
+                                    ComicStatus::ImageProcessingStart { start, .. } => gauge(
+                                        ui,
+                                        comic.images_processed as f64
+                                            / comic.total_images.max(1) as f64,
+                                        format_args!(
+                                            "{}/{} images {:.1}s",
+                                            comic.images_processed,
+                                            comic.total_images,
+                                            start.elapsed().as_secs_f64()
+                                        ),
+                                        Color::MAGENTA,
+                                    ),
+                                    ComicStatus::Success => {
+                                        let total: Duration = comic
+                                            .timings
+                                            .iter()
+                                            .map(|(_, duration)| *duration)
+                                            .sum();
+                                        let mut timing =
+                                            ui.layout(flex::row().align(Align::Stretch));
+                                        {
+                                            let mut bar = timing
+                                                .child()
+                                                .item(flex::item().width(Sizing::grow()))
+                                                .layout(flex::row().align(Align::Stretch));
+                                            for (stage, duration) in &comic.timings {
+                                                let fraction = (duration.as_secs_f64()
+                                                    / total.as_secs_f64().max(f64::EPSILON))
+                                                    as f32;
+                                                let mut segment = bar
+                                                    .child()
+                                                    .item(flex::item().width(Sizing::percent(
+                                                        fraction.clamp(0.0, 1.0),
+                                                    )))
+                                                    .layout(());
+                                                segment.insert(
+                                                    Block::new().background(stage_color(*stage)),
+                                                );
+                                                segment.insert(
+                                                    Text::new(format_args!(
+                                                        "{:.1}s",
+                                                        duration.as_secs_f64()
+                                                    ))
+                                                    .options(
+                                                        TextOptions::new().horizontal_align(
+                                                            HorizontalAlign::Center,
+                                                        ),
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                        timing
+                                            .child()
+                                            .item(flex::item().width(Sizing::fixed(10)))
+                                            .insert(
+                                                Text::new(format_args!(
+                                                    "{:.1}s",
+                                                    total.as_secs_f64()
+                                                ))
+                                                .options(
+                                                    TextOptions::new()
+                                                        .horizontal_align(HorizontalAlign::Center),
+                                                ),
+                                            );
+                                    }
+                                    ComicStatus::Failed { error } => {
+                                        gauge(ui, 1.0, format_args!("{error}"), Color::RED)
+                                    }
+                                    _ => unreachable!(
+                                        "transient events do not replace the current status"
+                                    ),
+                                },
+                            );
+                        },
+                        |mut ui: Ui<'_>| {
+                            ui.insert(Block::new().background(Color::Reset));
+                        },
+                        |mut ui: Ui<'_>, _| {
+                            ui.insert(Block::new().background(Color::DARK_GRAY));
+                        },
+                    ),
+            );
+        }
+        let mut legend = column
+            .child()
+            .item(flex::item().height(Sizing::fixed(1)))
+            .layout(flex::row().gap(2));
+        for stage in [
+            ComicStage::Process,
+            ComicStage::Package,
+            ComicStage::Convert,
+        ] {
+            if matches!(stage, ComicStage::Convert) && self.output_format != OutputFormat::Mobi {
+                continue;
+            }
+            legend
+                .child()
+                .insert(Text::new(format_args!("██ {stage}")).color(stage_color(stage)));
         }
     }
 
     pub fn handle_event(&mut self, event: ProgressEvent) {
         match event {
             ProgressEvent::RegisterComic { id, file_name } => {
-                debug_assert!(self.comics.get(id).is_none(), "comic already registered");
-                debug_assert!(id <= self.comics.len(), "id out of bounds");
-
+                let comic = ComicState {
+                    title: file_name,
+                    status: ComicStatus::Waiting,
+                    timings: Vec::new(),
+                    images_processed: 0,
+                    total_images: 0,
+                };
                 if id == self.comics.len() {
-                    self.comics.push(ComicState {
-                        title: file_name,
-                        status: vec![ComicStatus::Waiting],
-                        timings: StageTimings::new(),
-                        image_processing_start: None,
-                        images_processed: 0,
-                        total_images: 0,
-                    });
+                    self.comics.push(comic);
                 } else {
-                    self.comics[id] = ComicState {
-                        title: file_name,
-                        status: vec![ComicStatus::Waiting],
-                        timings: StageTimings::new(),
-                        image_processing_start: None,
-                        images_processed: 0,
-                        total_images: 0,
-                    };
+                    self.comics[id] = comic;
                 }
             }
             ProgressEvent::ComicUpdate { id, status } => {
-                if let Some(comic) = self.comics.get_mut(id) {
-                    match &status {
-                        ComicStatus::StageCompleted { stage, duration } => {
-                            comic.timings.add_stage(*stage, *duration);
-                        }
-                        ComicStatus::ImageProcessingStart {
+                let comic = &mut self.comics[id];
+                match status {
+                    ComicStatus::StageCompleted { stage, duration } => {
+                        comic.timings.push((stage, duration))
+                    }
+                    ComicStatus::ImageProcessingComplete { duration } => {
+                        comic.timings.push((ComicStage::Process, duration))
+                    }
+                    ComicStatus::ImageProcessed => comic.images_processed += 1,
+                    ComicStatus::ImageProcessingStart {
+                        total_images,
+                        start,
+                    } => {
+                        comic.total_images = total_images;
+                        comic.images_processed = 0;
+                        comic.status = ComicStatus::ImageProcessingStart {
                             total_images,
                             start,
-                        } => {
-                            comic.total_images = *total_images;
-                            comic.images_processed = 0;
-                            comic.image_processing_start = Some(*start);
-                        }
-                        ComicStatus::ImageProcessed => {
-                            comic.images_processed += 1;
-                        }
-                        ComicStatus::ImageProcessingComplete { duration } => {
-                            comic.timings.add_stage(ComicStage::Process, *duration);
-                        }
-                        _ => {}
+                        };
                     }
-                    comic.status.push(status);
-                } else {
-                    panic!("Comic state not found for id: {}", id);
+                    status => comic.status = status,
                 }
             }
-            ProgressEvent::ProcessingComplete => {
-                self.complete = Some(self.start.elapsed());
-            }
+            ProgressEvent::ProcessingComplete => self.complete = Some(self.start.elapsed()),
         }
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) {
-        if key.code == event::KeyCode::Up || key.code == event::KeyCode::Char('k') {
-            self.scroll_up();
-        } else if key.code == event::KeyCode::Down || key.code == event::KeyCode::Char('j') {
-            self.scroll_down();
-        }
+    pub fn handle_key(&mut self, key: Key) {
+        let delta = match key {
+            Key::ArrowUp | Key::Character('k') => -1,
+            Key::ArrowDown | Key::Character('j') => 1,
+            _ => return,
+        };
+        self.scroll
+            .scroll_by(delta, Animation::default(), AnimationOptions::default());
     }
 
-    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
-        match mouse.kind {
-            MouseEventKind::ScrollUp => {
-                self.scroll_up();
-            }
-            MouseEventKind::ScrollDown => {
-                self.scroll_down();
-            }
-            _ => {}
-        }
-    }
-
-    fn scroll_up(&mut self) {
-        if self.scroll_offset > 0 {
-            self.scroll_offset = self.scroll_offset.saturating_sub(1);
-        }
-    }
-
-    fn scroll_down(&mut self) {
-        if !self.comics.is_empty() {
-            self.scroll_offset = self.scroll_offset.saturating_add(1);
-        }
+    pub fn is_complete(&self) -> bool {
+        self.complete.is_some()
     }
 }
 
-pub struct ProgressScreen<'a> {
-    state: &'a mut ProgressState,
-}
-
-impl<'a> ProgressScreen<'a> {
-    pub fn new(state: &'a mut ProgressState) -> Self {
-        Self { state }
-    }
-}
-
-impl<'a> Widget for ProgressScreen<'a> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        buf.set_style(area, Style::default().bg(self.state.theme.background));
-
-        let vertical = Layout::vertical([
-            Constraint::Length(3),
-            Constraint::Min(4),
-            Constraint::Length(1),
-        ])
-        .margin(1);
-
-        let [header_area, main_area, footer_area] = vertical.areas(area);
-
-        let theme = self.state.theme;
-        draw_header(buf, self.state, header_area, &theme);
-        draw_main_content(buf, self.state, main_area, &theme);
-        draw_footer(buf, self.state, footer_area, &theme);
-    }
-}
-
-fn draw_header(buf: &mut Buffer, state: &ProgressState, header_area: Rect, theme: &Theme) {
-    let [title_area, progress] =
-        Layout::horizontal([Constraint::Percentage(15), Constraint::Percentage(85)])
-            .areas(header_area);
-
-    render_title(theme).render(title_area, buf);
-
-    let total = state.comics.len();
-
-    let successful = state
-        .comics
-        .iter()
-        .filter(|state| matches!(state.current_status(), ComicStatus::Success))
-        .count();
-
-    let mut total_work = 0.0;
-    let mut completed_work = 0.0;
-
-    for comic in &state.comics {
-        match comic.current_status() {
-            ComicStatus::Waiting => {
-                total_work += 1.0;
-            }
+impl ComicState {
+    fn ratio(&self, format: OutputFormat) -> f64 {
+        match self.status {
+            ComicStatus::Success | ComicStatus::Failed { .. } => 1.0,
             ComicStatus::Progress {
                 stage, progress, ..
             } => {
-                total_work += 1.0;
-                // Each stage contributes a portion based on output format
-                let stage_weight = state.output_format.stage_weight(*stage);
-                completed_work += stage_weight * (progress / 100.0);
+                let completed = match stage {
+                    ComicStage::Process => 0.0,
+                    ComicStage::Package => format.stage_weight(ComicStage::Process),
+                    ComicStage::Convert => {
+                        format.stage_weight(ComicStage::Process)
+                            + format.stage_weight(ComicStage::Package)
+                    }
+                };
+                (completed + format.stage_weight(stage) * progress / 100.0).clamp(0.0, 1.0)
             }
-            ComicStatus::ImageProcessingStart { .. } | ComicStatus::ImageProcessed => {
-                total_work += 1.0;
-                // Image processing is weighted as 50% of the work
-                if comic.total_images > 0 {
-                    let image_progress = comic.images_processed as f64 / comic.total_images as f64;
-                    completed_work += 0.5 * image_progress;
-                }
+            ComicStatus::ImageProcessingStart { .. } => {
+                format.stage_weight(ComicStage::Process) * self.images_processed as f64
+                    / self.total_images.max(1) as f64
             }
-            ComicStatus::Success => {
-                total_work += 1.0;
-                completed_work += 1.0;
-            }
-            ComicStatus::Failed { .. } => {
-                total_work += 1.0;
-                completed_work += 1.0;
-            }
-            _ => {}
-        }
-    }
-
-    let progress_ratio = if total_work > 0.0 {
-        completed_work / total_work
-    } else {
-        0.0
-    };
-    let elapsed = state.complete.unwrap_or_else(|| state.start.elapsed());
-
-    Gauge::default()
-        .gauge_style(Style::default().fg(theme.primary_bg))
-        .label(Span::styled(
-            format!("{}/{} ({:.1}s)", successful, total, elapsed.as_secs_f64()),
-            Style::default().fg(theme.gauge_label),
-        ))
-        .ratio(progress_ratio)
-        .block(themed_block(Some("progress"), theme))
-        .render(progress, buf);
-}
-
-fn draw_main_content(buf: &mut Buffer, state: &mut ProgressState, area: Rect, theme: &Theme) {
-    let [names_area, status_area] =
-        Layout::horizontal([Constraint::Percentage(15), Constraint::Percentage(85)]).areas(area);
-
-    let [status_area, scrollbar_area] =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(1)])
-            .spacing(1)
-            .areas(status_area);
-
-    let names_block = themed_block(Some("files"), theme);
-
-    let status_block = themed_block(Some("status"), theme)
-        .title(themed_block_title("total", theme).right_aligned());
-
-    let names_inner_area = names_block.inner(names_area);
-    let status_inner_area = status_block.inner(status_area);
-
-    names_block.render(names_area, buf);
-    status_block.render(status_area, buf);
-
-    if state.comics.is_empty() {
-        return;
-    }
-
-    let visible_height = names_inner_area.height as usize;
-
-    let max_scroll = state.comics.len().saturating_sub(visible_height);
-    if state.scroll_offset > max_scroll {
-        state.scroll_offset = max_scroll;
-    }
-
-    let visible_items = {
-        let end_idx = (state.scroll_offset + visible_height).min(state.comics.len());
-        &state.comics[state.scroll_offset..end_idx]
-    };
-
-    let names_layout =
-        Layout::vertical(vec![Constraint::Length(1); visible_items.len()]).split(names_inner_area);
-    let status_layout =
-        Layout::vertical(vec![Constraint::Length(1); visible_items.len()]).split(status_inner_area);
-
-    for (i, comic) in visible_items.iter().enumerate() {
-        draw_file_title(buf, comic, names_layout[i], theme);
-    }
-
-    for (i, comic) in visible_items.iter().enumerate() {
-        draw_file_status(buf, comic, status_layout[i], theme);
-    }
-
-    draw_scrollbar(
-        buf,
-        state,
-        scrollbar_area,
-        state.comics.len(),
-        visible_height,
-        theme,
-    );
-}
-
-fn draw_file_title(buf: &mut Buffer, comic_state: &ComicState, area: Rect, theme: &Theme) {
-    Paragraph::new(comic_state.title.clone())
-        .style(theme.content)
-        .alignment(Alignment::Left)
-        .block(Block::default().padding(Padding::horizontal(1)))
-        .render(area, buf);
-}
-
-fn draw_file_status(buf: &mut Buffer, comic_state: &ComicState, area: Rect, theme: &Theme) {
-    match comic_state.current_status() {
-        ComicStatus::Waiting => {
-            let label = Span::styled("waiting", Style::default().fg(theme.content));
-            let gauge = Gauge::default()
-                .gauge_style(theme.border)
-                .ratio(0.0)
-                .label(label);
-
-            gauge.render(area, buf);
-        }
-        ComicStatus::Progress {
-            stage,
-            progress,
-            start,
-        } => {
-            let elapsed = start.elapsed();
-            let color = stage_color(*stage, theme);
-            let label = Span::styled(
-                format!("{} {:.1}s", stage, elapsed.as_secs_f64()),
-                Style::default().fg(theme.gauge_label),
-            );
-            let gauge = Gauge::default()
-                .gauge_style(Style::default().fg(color))
-                .ratio(*progress / 100.0)
-                .label(label);
-
-            gauge.render(area, buf);
-        }
-        ComicStatus::ImageProcessingStart { .. } | ComicStatus::ImageProcessed => {
-            let elapsed = comic_state
-                .image_processing_start
-                .map(|s| s.elapsed())
-                .unwrap_or_default();
-            let color = stage_color(ComicStage::Process, theme);
-            let progress_ratio = if comic_state.total_images > 0 {
-                comic_state.images_processed as f64 / comic_state.total_images as f64
-            } else {
-                0.0
-            };
-            let label = Span::styled(
-                format!(
-                    "{:3}/{:3} images {:.1}s",
-                    comic_state.images_processed,
-                    comic_state.total_images,
-                    elapsed.as_secs_f64()
-                ),
-                Style::default().fg(theme.gauge_label),
-            );
-            let gauge = Gauge::default()
-                .gauge_style(Style::default().fg(color))
-                .ratio(progress_ratio)
-                .label(label);
-
-            gauge.render(area, buf);
-        }
-        ComicStatus::StageCompleted { .. } | ComicStatus::ImageProcessingComplete { .. } => {
-            unreachable!("not storing this status")
-        }
-        ComicStatus::Success => {
-            StageTimingBar::new(&comic_state.timings, theme)
-                .width(area.width)
-                .render(area, buf);
-        }
-        ComicStatus::Failed { error, .. } => {
-            let error_text = error.to_string();
-            let label = Span::styled(error_text, Style::default().fg(theme.content));
-
-            let gauge = Gauge::default()
-                .gauge_style(theme.error_bg)
-                .ratio(1.0)
-                .label(label);
-
-            gauge.render(area, buf);
+            _ => 0.0,
         }
     }
 }
 
-fn draw_scrollbar(
-    buf: &mut Buffer,
-    state: &mut ProgressState,
-    area: Rect,
-    total_items: usize,
-    visible_height: usize,
-    theme: &Theme,
-) {
-    let show_scrollbar = total_items > visible_height;
-    if show_scrollbar {
-        let mut scroll_state = ratatui::widgets::ScrollbarState::default()
-            .content_length(total_items.saturating_sub(visible_height))
-            .position(state.scroll_offset);
-
-        StatefulWidget::render(
-            ratatui::widgets::Scrollbar::default()
-                .orientation(ratatui::widgets::ScrollbarOrientation::VerticalRight)
-                .style(Style::default().fg(theme.border))
-                .thumb_style(Style::default().fg(theme.scrollbar_thumb)),
-            area,
-            buf,
-            &mut scroll_state,
-        );
-    }
+fn gauge(mut ui: Ui<'_>, ratio: f64, label: std::fmt::Arguments<'_>, color: Color) {
+    let label = ui.context_mut().renderer_mut().text_run_fmt(label);
+    ui.insert(Gauge::new(ratio).filled(color).label(label));
 }
 
-fn draw_footer(buf: &mut Buffer, state: &ProgressState, area: Rect, theme: &Theme) {
-    let show_scrollbar = !state.comics.is_empty();
-
-    let [controls_area, legend_area] =
-        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(area);
-
-    let keys = if show_scrollbar {
-        "↑/k: up | ↓/j: down | t: toggle theme | q: quit"
-    } else {
-        "t: toggle theme | q: quit"
-    };
-
-    let keys = Paragraph::new(keys)
-        .style(theme.content)
-        .alignment(ratatui::layout::Alignment::Center);
-
-    keys.render(controls_area, buf);
-
-    if !state.comics.is_empty() {
-        draw_stage_legend(buf, legend_area, theme, state.output_format);
-    }
-}
-
-fn draw_stage_legend(buf: &mut Buffer, area: Rect, theme: &Theme, output_format: OutputFormat) {
-    let stages = match output_format {
-        OutputFormat::Mobi => vec![
-            ComicStage::Process,
-            ComicStage::Package,
-            ComicStage::Convert,
-        ],
-        OutputFormat::Epub => vec![ComicStage::Process, ComicStage::Package],
-        OutputFormat::Cbz => vec![ComicStage::Process, ComicStage::Package],
-    };
-
-    let constraints = vec![Constraint::Length(16); stages.len()];
-
-    let layout = Layout::horizontal(constraints).flex(ratatui::layout::Flex::Start);
-
-    let areas = layout.split(area);
-
-    for (i, &stage) in stages.iter().enumerate() {
-        let color = stage_color(stage, theme);
-
-        let [block_area, text_area] =
-            Layout::horizontal([Constraint::Length(2), Constraint::Fill(1)]).areas(areas[i]);
-
-        buf.set_style(block_area, Style::default().bg(color));
-
-        Paragraph::new(stage.to_string())
-            .style(theme.content)
-            .alignment(Alignment::Left)
-            .block(Block::default().padding(Padding::horizontal(1)))
-            .render(text_area, buf);
-    }
-}
-
-fn stage_color(stage: ComicStage, theme: &Theme) -> Color {
+fn stage_color(stage: ComicStage) -> Color {
     match stage {
-        ComicStage::Process => theme.stage_colors.process,
-        ComicStage::Package => theme.stage_colors.epub,
-        ComicStage::Convert => theme.stage_colors.mobi,
+        ComicStage::Process => Color::MAGENTA,
+        ComicStage::Package => Color::GREEN,
+        ComicStage::Convert => Color::BLUE,
     }
 }
 
-struct StageTimingBar<'a> {
-    timing: &'a StageTimings,
-    theme: &'a Theme,
-    width: u16,
-}
-
-impl<'a> StageTimingBar<'a> {
-    fn new(timing: &'a StageTimings, theme: &'a Theme) -> Self {
-        Self {
-            timing,
-            theme,
-            width: 0,
-        }
+#[test]
+fn transient_progress_events_preserve_status_and_timings() {
+    let mut state = ProgressState::new(OutputFormat::Epub);
+    state.handle_event(ProgressEvent::RegisterComic {
+        id: 0,
+        file_name: "comic".into(),
+    });
+    state.handle_event(ProgressEvent::ComicUpdate {
+        id: 0,
+        status: ComicStatus::ImageProcessingStart {
+            total_images: 100,
+            start: Instant::now(),
+        },
+    });
+    for _ in 0..100 {
+        state.handle_event(ProgressEvent::ComicUpdate {
+            id: 0,
+            status: ComicStatus::ImageProcessed,
+        });
     }
-
-    fn width(mut self, width: u16) -> Self {
-        self.width = width;
-        self
-    }
-}
-
-impl<'a> Widget for StageTimingBar<'a> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let total = self.timing.total().as_secs_f64();
-        if total == 0.0 || self.width == 0 {
-            return;
-        }
-
-        let horizontal = Layout::horizontal([Constraint::Fill(4), Constraint::Length(15)])
-            .flex(ratatui::layout::Flex::Start)
-            .split(area);
-
-        let bar_area = horizontal[0];
-        let total_label_area = horizontal[1];
-
-        if !self.timing.stages.is_empty() {
-            // Create Fill constraints proportional to each stage's duration
-            let constraints: Vec<Constraint> = self
-                .timing
-                .stages
-                .iter()
-                .map(|stage| {
-                    Constraint::Fill((stage.duration.as_secs_f64() / total * 100.0).round() as u16)
-                })
-                .collect();
-
-            let stage_areas = Layout::horizontal(&constraints)
-                .flex(ratatui::layout::Flex::Start)
-                .split(bar_area);
-
-            for (stage, area) in self.timing.stages.iter().zip(stage_areas.iter()) {
-                let color = stage_color(stage.stage, self.theme);
-
-                buf.set_style(*area, Style::default().bg(color));
-
-                if area.width >= 10 {
-                    let label = format!("{:.1}s", stage.duration.as_secs_f64());
-
-                    Paragraph::new(label)
-                        .style(Style::default().fg(self.theme.gauge_label))
-                        .alignment(ratatui::layout::Alignment::Center)
-                        .render(*area, buf);
-                }
-            }
-        }
-
-        let total_label = format!("{:.1}s", total);
-
-        Paragraph::new(total_label)
-            .style(
-                Style::default()
-                    .fg(self.theme.gauge_label)
-                    .bg(self.theme.primary_bg)
-                    .bold(),
-            )
-            .alignment(ratatui::layout::Alignment::Center)
-            .render(total_label_area, buf);
-    }
+    let processed = state.comics[0].ratio(OutputFormat::Epub);
+    state.handle_event(ProgressEvent::ComicUpdate {
+        id: 0,
+        status: ComicStatus::ImageProcessingComplete {
+            duration: Duration::from_secs(2),
+        },
+    });
+    assert!(matches!(
+        state.comics[0].status,
+        ComicStatus::ImageProcessingStart { .. }
+    ));
+    state.handle_event(ProgressEvent::ComicUpdate {
+        id: 0,
+        status: ComicStatus::Progress {
+            stage: ComicStage::Package,
+            progress: 0.0,
+            start: Instant::now(),
+        },
+    });
+    assert_eq!(state.comics[0].ratio(OutputFormat::Epub), processed);
+    state.handle_event(ProgressEvent::ComicUpdate {
+        id: 0,
+        status: ComicStatus::StageCompleted {
+            stage: ComicStage::Package,
+            duration: Duration::from_secs(1),
+        },
+    });
+    state.handle_event(ProgressEvent::ComicUpdate {
+        id: 0,
+        status: ComicStatus::Success,
+    });
+    state.handle_event(ProgressEvent::ProcessingComplete);
+    assert_eq!(state.comics[0].timings.len(), 2);
+    assert_eq!(state.comics[0].ratio(OutputFormat::Epub), 1.0);
+    assert!(state.is_complete());
 }

@@ -1,245 +1,168 @@
-use std::io::Cursor;
-
+use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
+use blit_tui::{
+    atom::{Border, BorderStyle},
+    cell::Cell,
+    color::Color,
+    layout::{absolute, absolute::Anchor},
+    text::{HorizontalAlign, TextOptions},
+    widget::{Block, Text},
+    Ui,
+};
 use imageproc::image::{self, GrayImage};
-use ratatui::layout::Constraint;
-use ratatui::prelude::*;
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
-
-use crate::tui::Theme;
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 pub struct SplashScreen {
-    is_dark: bool,
-    image: GrayImage,
-    font_size: (u16, u16),
-    current_step: u32,
-    total_steps: u32,
-    aspect_ratio: f32,
+    image: Rc<GrayImage>,
+    start: Instant,
 }
 
 impl SplashScreen {
-    pub fn new(total_steps: u32, font_size: (u16, u16), theme: &Theme) -> anyhow::Result<Self> {
-        let cursor = Cursor::new(SPLASH_IMAGE);
-        let img = image::ImageReader::new(cursor)
-            .with_guessed_format()?
-            .decode()?;
-
-        let mut image = img.to_luma8();
-        if theme.is_dark() {
-            image::imageops::colorops::invert(&mut image);
-        }
-
-        let aspect_ratio = image.width() as f32 / image.height() as f32;
-
+    pub fn new() -> anyhow::Result<Self> {
+        let image =
+            image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/splash.jpg")))?
+                .to_luma8();
         Ok(Self {
-            is_dark: theme.is_dark(),
-            font_size,
-            image,
-            current_step: 0,
-            total_steps,
-            aspect_ratio,
+            image: Rc::new(image),
+            start: Instant::now(),
         })
     }
 
     pub fn is_complete(&self) -> bool {
-        self.current_step >= self.total_steps
+        self.start.elapsed() >= Duration::from_millis(2500)
     }
 
-    pub fn advance(&mut self) {
-        if self.current_step < self.total_steps {
-            self.current_step += 1;
+    pub fn show(&self, ui: Ui<'_>) {
+        let mut root = ui.layout(());
+        root.insert(SplashImage {
+            image: self.image.clone(),
+            brightness: (self.start.elapsed().as_secs_f32() * 2.0).clamp(0.2, 1.0),
+        });
+        if self.start.elapsed() >= Duration::from_secs(1) {
+            let mut title = root.child().layout(
+                absolute::place(())
+                    .target_anchor(Anchor::Center)
+                    .child_anchor(Anchor::Center)
+                    .width(absolute::Sizing::fixed(72))
+                    .height(absolute::Sizing::fixed(7)),
+            );
+            title.insert(
+                Block::new()
+                    .background(Color::Reset)
+                    .border(Border::new(Color::MAGENTA).style(BorderStyle::Double)),
+            );
+            title
+                .child()
+                .layout(
+                    absolute::place(())
+                        .x(1)
+                        .y(1)
+                        .width(absolute::Sizing::fixed(70))
+                        .height(absolute::Sizing::fixed(5)),
+                )
+                .insert(
+                    Text::new(TITLE)
+                        .color(Color::MAGENTA)
+                        .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
+                );
         }
     }
+}
 
-    pub fn set_font_size(&mut self, font_size: (u16, u16)) {
-        self.font_size = font_size;
+struct SplashImage {
+    image: Rc<GrayImage>,
+    brightness: f32,
+}
+
+impl Atom<blit_tui::TuiContext> for SplashImage {
+    fn measure(
+        &self,
+        _: &mut AtomCx<'_, blit_tui::TuiContext>,
+        constraints: Constraints<i32>,
+    ) -> Size<i32> {
+        constraints.constrain(Size::new(1, 1))
     }
 
-    fn calculate_render_area(&self, area: Rect) -> Rect {
-        let char_aspect_ratio = self.font_size.1 as f32 / self.font_size.0 as f32;
-
-        let aspect_ratio = self.aspect_ratio * char_aspect_ratio;
-
-        let term_aspect = area.width as f32 / area.height as f32;
-
-        let (width, height) = if aspect_ratio > term_aspect {
-            // image is wider - fit to width
-            let width = area.width;
-            let height = (width as f32 / aspect_ratio) as u16;
-            (width, height.min(area.height))
-        } else {
-            // image is taller - fit to height
-            let height = area.height;
-            let width = (height as f32 * aspect_ratio) as u16;
-            (width.min(area.width), height)
-        };
-
-        // center
-        let x = area.x + (area.width.saturating_sub(width)) / 2;
-        let y = area.y + (area.height.saturating_sub(height)) / 2;
-
-        Rect::new(x, y, width, height)
-    }
-
-    #[inline(always)]
-    fn get_brightness(&self) -> f32 {
-        let progress = self.current_step as f32 / self.total_steps as f32;
-        if progress < 0.5 {
-            progress * 2.0 * 0.8 + 0.2
-        } else {
-            1.0
+    fn paint(&self, cx: &mut AtomCx<'_, blit_tui::TuiContext>, area: PhysicalRect) {
+        let context = cx.context_mut();
+        let cell = context.renderer().cell_size();
+        let aspect = self.image.width() as f32 * cell.height as f32
+            / (self.image.height() as f32 * cell.width as f32);
+        let width = ((area.height as f32 * aspect).round() as i32)
+            .min(area.width)
+            .max(0);
+        let height = ((area.width as f32 / aspect).round() as i32)
+            .min(area.height)
+            .max(0);
+        let mut cells = context.cells(area);
+        cells.clear(Cell::new(' '));
+        if width == 0 || height == 0 {
+            return;
         }
-    }
-
-    #[inline(always)]
-    fn get_pixel_value(&self, x: u32, y: u32) -> Option<u8> {
-        if x >= self.image.width() || y >= self.image.height() {
-            return None;
-        }
-
-        let brightness = self.get_brightness();
-        let luma = self.image.get_pixel(x, y).0[0];
-        Some((luma as f32 * brightness) as u8)
-    }
-
-    pub fn render(&mut self, area: Rect, buf: &mut Buffer, theme: &Theme) {
-        if theme.is_dark() != self.is_dark {
-            image::imageops::colorops::invert(&mut self.image);
-            self.is_dark = theme.is_dark();
-        }
-
-        buf.set_style(
-            area,
-            Style::default().bg(if self.is_dark {
-                grayscale(0, theme)
-            } else {
-                grayscale(255, theme)
-            }),
-        );
-
-        let render_area = self.calculate_render_area(area);
-
-        for y in 0..render_area.height {
-            for x in 0..render_area.width {
-                let term_x = render_area.left() + x;
-                let term_y = render_area.top() + y;
-
-                let img_x =
-                    (x as f32 / render_area.width as f32 * self.image.width() as f32) as u32;
-                let img_y_top = (y as f32 * 2.0 / render_area.height as f32
-                    * self.image.height() as f32
-                    / 2.0) as u32;
-                let img_y_bottom = ((y as f32 * 2.0 + 1.0) / render_area.height as f32
-                    * self.image.height() as f32
-                    / 2.0) as u32;
-
-                let top_value = self.get_pixel_value(img_x, img_y_top);
-                let bottom_value = self.get_pixel_value(img_x, img_y_bottom);
-
-                match (top_value, bottom_value) {
-                    (Some(top), Some(bottom)) => {
-                        let cell = &mut buf[(term_x, term_y)];
-
-                        if top > 245 && bottom > 245 {
-                            cell.set_char('█').set_fg(grayscale(255, theme));
-                        } else if top < 10 && bottom < 10 {
-                            cell.set_char('█').set_fg(grayscale(0, theme));
-                        } else {
-                            let diff = (top as i16 - bottom as i16).abs();
-
-                            if diff > 50 {
-                                // Significant difference - use half blocks
-                                let top_color = grayscale(top, theme);
-                                let bottom_color = grayscale(bottom, theme);
-
-                                if top > bottom {
-                                    cell.set_char('▀').set_fg(top_color).set_bg(bottom_color);
-                                } else {
-                                    cell.set_char('▄').set_fg(bottom_color).set_bg(top_color);
-                                }
-                            } else {
-                                let avg = (top as u16 + bottom as u16) / 2;
-                                let gray = avg as u8;
-
-                                // For very light or very dark areas, use absolute black or white
-                                if gray < 30 {
-                                    cell.set_bg(grayscale(0, theme)).set_char(' ');
-                                } else if gray > 225 {
-                                    cell.set_bg(grayscale(255, theme)).set_char(' ');
-                                } else {
-                                    // shading characters only for mid-tones
-                                    let ch = match gray {
-                                        30..=80 => '░',
-                                        81..=130 => '▒',
-                                        131..=180 => '▓',
-                                        181..=225 => '█',
-                                        _ => ' ',
-                                    };
-                                    let color = grayscale(gray, theme);
-                                    cell.set_char(ch).set_fg(color);
-                                }
-                            }
-                        }
-                    }
-                    (Some(value), None) | (None, Some(value)) => {
-                        let color = grayscale(value, theme);
-                        buf[(term_x, term_y)].set_bg(color).set_char(' ');
-                    }
-                    _ => {}
-                }
+        for y in 0..height {
+            for x in 0..width {
+                let pixel_x =
+                    (x as u32 * self.image.width() / width as u32).min(self.image.width() - 1);
+                let sample = |half: u32| {
+                    let pixel_y = ((y as u32 * 2 + half) * self.image.height()
+                        / (height as u32 * 2))
+                        .min(self.image.height() - 1);
+                    let value = self.image.get_pixel(pixel_x, pixel_y).0[0];
+                    let ink = f32::from(255 - value) * self.brightness;
+                    // dithering uses the terminal's foreground and background
+                    let threshold = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+                        [(y as usize * 2 + half as usize) % 4][x as usize % 4];
+                    ink > (threshold * 16 + 8) as f32
+                };
+                cells.set_cell(
+                    (x + (area.width - width) / 2) as usize,
+                    (y + (area.height - height) / 2) as usize,
+                    Cell::new(match (sample(0), sample(1)) {
+                        (true, true) => '█',
+                        (true, false) => '▀',
+                        (false, true) => '▄',
+                        (false, false) => ' ',
+                    }),
+                );
             }
         }
     }
 }
 
-#[inline]
-fn grayscale(value: u8, theme: &Theme) -> Color {
-    theme.adapt_rgb(value, value, value)
-}
-
-const SPLASH_IMAGE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/splash.jpg"));
-
-const TITLE: &str = r#"
-██████  ██████  ▄████████▄  ██  ██████  ▄████▄  ██      ██      ██  ██
+const TITLE: &str = "██████  ██████  ▄████████▄  ██  ██████  ▄████▄  ██      ██      ██  ██
 ██      ██  ██  ██  ██  ██  ██  ██      ██  ██  ██      ██      ██  ██
 ██      ██  ██  ██  ██  ██  ██  ██      ██████  ██      ██      ██████
 ██      ██  ██  ██  ██  ██  ██  ██      ██  ██  ██      ██          ██
-██████  ██████  ██  ██  ██  ██  ██████  ██  ██  ██████  ██████  ██████
-"#;
+██████  ██████  ██  ██  ██  ██  ██████  ██  ██  ██████  ██████  ██████";
 
-fn max_line_width(text: &str) -> u16 {
-    text.trim()
-        .lines()
-        .map(|l| l.chars().count())
-        .max()
-        .unwrap_or(0) as u16
-}
+#[test]
+fn splash_paper_and_ink_use_terminal_defaults() {
+    use blit::{Frame, FrameInfo, Input};
+    use blit_tui::{RendererConfig, TuiContext, TuiRenderer};
 
-pub fn splash_title(frame: &mut Frame, theme: &Theme) {
-    let area = frame.area();
-
-    let title = TITLE;
-
-    let height = title.trim().lines().count() as u16 + 2;
-    let width = max_line_width(title) + 4;
-
-    let centered_area =
-        super::utils::center(area, Constraint::Length(width), Constraint::Length(height));
-
-    frame.render_widget(Clear, centered_area);
-
-    let ascii_paragraph = Paragraph::new(Text::from(title.trim()).fg(theme.secondary))
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(theme.secondary)
-                .border_type(BorderType::QuadrantOutside),
-        )
-        .alignment(Alignment::Center)
-        .bg(if theme.is_dark() {
-            theme.adapt_rgb(0, 0, 0)
-        } else {
-            theme.adapt_rgb(255, 255, 255)
-        });
-
-    frame.render_widget(ascii_paragraph, centered_area);
+    let mut context = TuiContext::new(TuiRenderer::new(RendererConfig::new().columns(1).rows(1)));
+    let mut frame = Frame::default();
+    for (value, expected) in [(255, ""), (0, "█")] {
+        frame.build(
+            &mut context,
+            FrameInfo::new(Size::new(1, 1)),
+            Duration::ZERO,
+            Input::None,
+            |ui: Ui<'_>| {
+                ui.layout(()).insert(SplashImage {
+                    image: Rc::new(GrayImage::from_pixel(1, 2, image::Luma([value]))),
+                    brightness: 1.0,
+                })
+            },
+        );
+        frame.layout(&mut context);
+        context.begin_paint();
+        frame.paint(&mut context);
+        context.finish_paint();
+        assert_eq!(context.renderer().plain_text().trim(), expected);
+        let output = std::str::from_utf8(context.renderer().output()).unwrap();
+        assert!(!output.contains("38;2;") && !output.contains("48;2;"));
+    }
 }

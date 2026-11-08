@@ -44,20 +44,10 @@ comically is a blazing fast manga & comic optimizer built specifically for e-ink
 ## prerequisites
 
 ### terminal
-requires a terminal with: sixel or kitty graphics protocol (for image previews)
-
-- **works great with:**
-  - [ghostty](https://ghostty.org)
-  - [wezterm](https://wezfurlong.org/wezterm/)
-  - [kitty](https://sw.kovidgoyal.net/kitty/)
-  - [iterm2](https://iterm2.com/)
-  - [foot](https://codeberg.org/dnkl/foot)
-  - [konsole](https://konsole.kde.org/)
-
-- **limited support :** (no image previews)
-  - macOS terminal
-  - windows terminal 
-  - [alacritty](https://alacritty.org/)
+the blit-tui interface targets Unix terminals with the Kitty keyboard protocol, including
+[ghostty](https://ghostty.org) and [kitty](https://sw.kovidgoyal.net/kitty/).
+page previews use the Kitty graphics protocol. sixel previews and Windows are currently unsupported.
+interface colors follow your terminal's theme.
 
 ### rust
 see https://www.rust-lang.org/tools/install

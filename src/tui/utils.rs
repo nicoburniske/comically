@@ -1,77 +1,104 @@
-use ratatui::{
-    layout::{Alignment, Constraint, Flex, Layout, Rect},
-    style::{Style, Styled},
-    text::Line,
-    widgets::{Block, BorderType, Borders},
+use blit_tui::{
+    atom::{Border, BorderStyle, TitlePosition},
+    color::Color,
+    interact,
+    layout::{flex, Align, Sizing},
+    text::{HorizontalAlign, TextAttributes, TextOptions, VerticalAlign},
+    widget::{Block, Text, TextSource, Title},
+    Ui,
 };
 
-use crate::tui::Theme;
-
-pub fn center(area: Rect, horizontal: Constraint, vertical: Constraint) -> Rect {
-    let [area] = Layout::horizontal([horizontal])
-        .flex(Flex::Center)
-        .areas(area);
-    let [area] = Layout::vertical([vertical]).flex(Flex::Center).areas(area);
-    area
+pub fn panel(title: &str) -> Block<'_> {
+    Block::new()
+        .background(Color::Reset)
+        .border(Border::new(Color::Reset).style(BorderStyle::Rounded))
+        .title(Title::new(title).position(TitlePosition::TopCenter))
 }
 
-pub const DEFAULT_BORDER_TYPE: BorderType = BorderType::Rounded;
-
-pub fn themed_block(title: Option<&str>, theme: &Theme) -> Block<'static> {
-    let mut block = Block::default();
-    if let Some(title) = title {
-        block = block.title(themed_block_title(title, theme));
-    }
-    block
-        .title_alignment(Alignment::Center)
-        .borders(Borders::ALL)
-        .border_type(DEFAULT_BORDER_TYPE)
-        .border_style(theme.border)
+pub fn button<'a>(mut ui: Ui<'_>, text: impl Into<TextSource<'a>>, enabled: bool) -> bool {
+    let press = ui.interact(interact::press());
+    let background = if !enabled {
+        Color::DARK_GRAY
+    } else if press.active {
+        Color::LIGHT_BLUE
+    } else if press.hovered {
+        Color::LIGHT_CYAN
+    } else {
+        Color::CYAN
+    };
+    ui.insert(
+        Block::new()
+            .background(background)
+            .border(Border::new(background).style(BorderStyle::Rounded)),
+    );
+    ui.insert(
+        Text::new(text)
+            .color(if enabled { Color::BLACK } else { Color::GRAY })
+            .attributes(if !enabled {
+                TextAttributes::DIM
+            } else {
+                TextAttributes::BOLD
+            })
+            .options(
+                TextOptions::new()
+                    .max_lines(1)
+                    .horizontal_align(HorizontalAlign::Center)
+                    .vertical_align(VerticalAlign::Center),
+            ),
+    );
+    enabled && press.clicked
 }
 
-pub fn popup_block(title: &str, theme: &Theme) -> Block<'static> {
-    let title = Line::from(format!(" {title} ")).set_style(theme.accent);
-
-    Block::default()
-        .title(title.centered())
-        .borders(Borders::ALL)
-        .border_style(theme.accent)
-        .border_type(DEFAULT_BORDER_TYPE)
-        .style(Style::default().bg(theme.background))
+pub fn control<'a>(
+    ui: Ui<'_>,
+    label: &str,
+    key: char,
+    value: impl Into<TextSource<'a>>,
+    enabled: bool,
+) -> bool {
+    let mut column = ui.layout(flex::column().align(Align::Stretch));
+    column
+        .child()
+        .insert(Text::new(format_args!("{label} [{key}]")));
+    column
+        .child()
+        .item(flex::item().height(Sizing::fixed(3)))
+        .build(|ui: Ui<'_>| button(ui, value, enabled))
 }
 
-pub fn themed_block_title(text: &str, theme: &Theme) -> Line<'static> {
-    let title = format!(" {text} ");
-    Line::from(title).set_style(theme.content)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum Side {
-    Top,
-    Bottom,
-    Left,
-    Right,
-}
-
-pub fn padding(area: Rect, constraint: Constraint, side: Side) -> Rect {
-    let content = Constraint::Min(0);
-    match side {
-        Side::Top => {
-            let [_, area] = Layout::vertical([constraint, content]).areas(area);
-            area
-        }
-        Side::Bottom => {
-            let [area, _] = Layout::vertical([content, constraint]).areas(area);
-            area
-        }
-        Side::Left => {
-            let [_, area] = Layout::horizontal([constraint, content]).areas(area);
-            area
-        }
-        Side::Right => {
-            let [area, _] = Layout::horizontal([content, constraint]).areas(area);
-            area
-        }
-    }
+pub fn adjuster(
+    ui: Ui<'_>,
+    label: &str,
+    key: char,
+    value: std::fmt::Arguments<'_>,
+    selected: bool,
+) -> i8 {
+    let mut column = ui.layout(flex::column().align(Align::Stretch));
+    column.child().insert(
+        Text::new(format_args!("{label} [{key}]")).color(if selected {
+            Color::YELLOW
+        } else {
+            Color::Reset
+        }),
+    );
+    let mut row = column
+        .child()
+        .item(flex::item().height(Sizing::fixed(3)))
+        .layout(flex::row().align(Align::Stretch));
+    let minus = row
+        .child()
+        .item(flex::item().width(Sizing::fixed(4)))
+        .build(|ui: Ui<'_>| button(ui, "−", true));
+    row.child().item(flex::item().width(Sizing::grow())).insert(
+        Text::new(value).color(Color::CYAN).options(
+            TextOptions::new()
+                .horizontal_align(HorizontalAlign::Center)
+                .vertical_align(VerticalAlign::Center),
+        ),
+    );
+    let plus = row
+        .child()
+        .item(flex::item().width(Sizing::fixed(4)))
+        .build(|ui: Ui<'_>| button(ui, "+", true));
+    i8::from(plus) - i8::from(minus)
 }

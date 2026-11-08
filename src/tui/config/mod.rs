@@ -1,1338 +1,955 @@
-pub mod device_selector;
-pub mod help;
+mod device_selector;
+mod help;
 
-use imageproc::image::DynamicImage;
-use ratatui::{
-    buffer::Buffer,
-    crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind},
-    layout::{Alignment, Constraint, Direction, Flex, Layout, Position, Rect},
-    style::{Modifier, Style, Stylize},
-    text::Line,
-    widgets::{List, ListItem, ListState, Paragraph, StatefulWidget, Widget},
-};
-use ratatui_image::{
-    picker::Picker,
-    thread::{ResizeRequest, ResizeResponse, ThreadProtocol},
-    FilterType, Resize, ResizeEncodeRender, StatefulImage,
-};
-use std::path::PathBuf;
-use std::sync::mpsc;
-use std::thread;
-
+use super::utils::{adjuster, button, control, panel};
 use crate::{
     comic::{ComicConfig, ImageFormat, OutputFormat, PngCompression, SplitStrategy},
-    comic_archive,
-    tui::{
-        button::{Button, ButtonVariant},
-        config::device_selector::DeviceSelectorState,
-        config::help::{render_help_popup, HelpState},
-        utils::{padding, themed_block, Side},
-        Theme,
-    },
+    comic_archive, Event,
 };
+use blit::{Animation, AnimationOptions, Id, Key};
+use blit_tui::{
+    atom::{Image, Tint},
+    color::Color,
+    image::{ImageData, ImageFit, ImageFormat as PixelFormat, ImageHandle, ImagePixels},
+    interact,
+    layout::{absolute, flex, Align, Sizing},
+    text::{TextAttributes, TextOptions, TextWrap},
+    widget::{Block, ScrollArea, ScrollState, Text, UniformList},
+    BoundsClip, TuiContext, Ui,
+};
+use device_selector::DEVICE_PRESETS;
+use help::KEYBINDINGS;
+use imageproc::image::DynamicImage;
+use std::{path::PathBuf, sync::mpsc, thread};
 
 pub struct ConfigState {
     pub files: Vec<(MangaFile, bool)>,
-    pub file_list_state: ListState,
-    pub selected_field: Option<SelectedField>,
-    pub preview_state: PreviewState,
-
+    pub selected: usize,
     pub config: ComicConfig,
-    pub theme: Theme,
-    pub event_tx: std::sync::mpsc::Sender<crate::Event>,
-    pub last_mouse_click: Option<MouseEvent>,
-    pub output_dir: PathBuf,
-
-    pub modal_state: ModalState,
+    pub preview: PreviewState,
+    selected_field: Option<Field>,
+    modal: Option<Modal>,
+    file_scroll: ScrollState,
+    settings_scroll: ScrollState,
+    preview_tx: mpsc::Sender<PreviewRequest>,
 }
 
-pub enum ModalState {
-    None,
-    Help(HelpState),
-    DeviceSelector(DeviceSelectorState),
-}
-
-#[derive(Debug)]
 pub struct MangaFile {
     pub archive_path: PathBuf,
     pub name: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum SelectedField {
+#[derive(Clone, Copy, PartialEq)]
+enum Field {
     Quality,
     Brightness,
     Gamma,
 }
 
-enum PreviewProtocolState {
-    None,
-    PendingResize { thread_protocol: ThreadProtocol },
-    Ready { thread_protocol: ThreadProtocol },
+#[derive(Clone, Copy, PartialEq)]
+enum ModalKind {
+    Help,
+    Devices,
+    Setting(usize),
 }
 
+struct Modal {
+    kind: ModalKind,
+    selected: usize,
+    scroll: ScrollState,
+}
+
+const SETTINGS: [(&str, char, &[&str]); 6] = [
+    (
+        "reading direction",
+        'm',
+        &["left to right", "right to left"],
+    ),
+    (
+        "spread splitter",
+        's',
+        &["none", "split", "rotate", "split & rotate"],
+    ),
+    ("auto crop", 'c', &["no", "yes"]),
+    ("output format", 'f', &["AZW3/MOBI", "EPUB", "CBZ"]),
+    ("image format", 'i', &["JPEG", "PNG", "WebP"]),
+    ("margin color", 'o', &["none", "black", "white"]),
+];
+
+#[derive(Default)]
 pub struct PreviewState {
-    picker: Picker,
-    protocol_state: PreviewProtocolState,
-    preview_tx: mpsc::Sender<PreviewRequest>,
-    resize_tx: mpsc::Sender<ResizeRequest>,
-    loaded_image: Option<LoadedPreviewImage>,
+    pub loading: bool,
+    generation: u64,
+    loaded: Option<LoadedPreview>,
+    error: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct LoadedPreviewImage {
-    file_idx: usize,
-    page_idx: usize,
+struct LoadedPreview {
+    file: usize,
+    page: usize,
     total_pages: usize,
-    archive_path: PathBuf,
-    width: u32,
-    height: u32,
     config: ComicConfig,
+    image: ImageHandle,
 }
 
-enum PreviewRequest {
-    LoadFile {
-        archive_path: PathBuf,
-        config: ComicConfig,
-        page_idx: Option<usize>,
-        file_idx: usize,
-    },
+pub struct PreviewEvent {
+    generation: u64,
+    result: Result<PreviewData, String>,
 }
 
-pub enum ConfigEvent {
-    ImageLoaded {
-        file_idx: usize,
-        page_idx: usize,
-        total_pages: usize,
-        archive_path: PathBuf,
-        image: DynamicImage,
-        config: ComicConfig,
-    },
-    ResizeComplete(ResizeResponse),
-    Error(String),
+struct PreviewData {
+    file: usize,
+    page: usize,
+    total_pages: usize,
+    config: ComicConfig,
+    image: ImageData,
+}
+
+struct PreviewRequest {
+    generation: u64,
+    file: usize,
+    path: PathBuf,
+    config: ComicConfig,
+    page: Option<usize>,
 }
 
 impl ConfigState {
-    pub fn new(
-        event_tx: mpsc::Sender<crate::Event>,
-        picker: Picker,
-        files: Vec<MangaFile>,
-        theme: Theme,
-        output_dir: PathBuf,
-    ) -> Self {
-        let files: Vec<(MangaFile, bool)> = files.into_iter().map(|f| (f, true)).collect();
-
-        let mut list_state = ListState::default();
-        if !files.is_empty() {
-            list_state.select(Some(0));
-        }
-
-        // Create channels for preview processing
-        let (preview_tx, worker_rx) = mpsc::channel::<PreviewRequest>();
-        // Create channel for resize requests
-        let (resize_tx, resize_rx) = mpsc::channel::<ResizeRequest>();
-
-        let event_tx_clone = event_tx.clone();
+    pub fn new(files: Vec<MangaFile>, event_tx: mpsc::Sender<Event>) -> Self {
+        let (preview_tx, requests) = mpsc::channel::<PreviewRequest>();
         thread::spawn(move || {
-            preview_worker(worker_rx, resize_rx, event_tx_clone);
+            while let Ok(mut request) = requests.recv() {
+                for newer in requests.try_iter() {
+                    request = newer;
+                }
+                let result = load_preview(&request.path, &request.config, request.page)
+                    .map(|(image, page, total_pages)| {
+                        let pixels = image.into_rgb8();
+                        let (width, height) = pixels.dimensions();
+                        PreviewData {
+                            file: request.file,
+                            page,
+                            total_pages,
+                            config: request.config,
+                            image: ImageData::new(
+                                ImagePixels::Owned(pixels.into_raw().into_boxed_slice()),
+                                PixelFormat::Rgb8,
+                                width as usize,
+                                height as usize,
+                            ),
+                        }
+                    })
+                    .map_err(|error| error.to_string());
+                if event_tx
+                    .send(Event::Preview(PreviewEvent {
+                        generation: request.generation,
+                        result,
+                    }))
+                    .is_err()
+                {
+                    break;
+                }
+            }
         });
-
-        let config = ComicConfig::load().unwrap_or_default();
-
         let mut state = Self {
-            files,
-            file_list_state: list_state,
-            config,
+            files: files.into_iter().map(|file| (file, true)).collect(),
+            selected: 0,
+            config: ComicConfig::load().unwrap_or_default(),
+            preview: PreviewState::default(),
             selected_field: None,
-            preview_state: PreviewState {
-                picker,
-                protocol_state: PreviewProtocolState::None,
-                preview_tx,
-                resize_tx,
-                loaded_image: None,
-            },
-            theme,
-            event_tx,
-            last_mouse_click: None,
-            output_dir,
-            modal_state: ModalState::None,
+            modal: None,
+            file_scroll: ScrollState::new(),
+            settings_scroll: ScrollState::new(),
+            preview_tx,
         };
-
-        // Auto-load the first image
-        state.load_preview();
-
+        state.request_preview(0, Some(0));
         state
     }
 
-    pub fn is_modal_open(&self) -> bool {
-        !matches!(self.modal_state, ModalState::None)
+    pub fn show(&mut self, ui: Ui<'_>) -> bool {
+        let blocked = self.modal.is_some();
+        let mut start = false;
+        let mut main = ui.layout(flex::row().align(Align::Stretch));
+        {
+            let mut files = main
+                .child()
+                .item(flex::item().width(Sizing::grow()))
+                .layout(flex::column().pad(1).align(Align::Stretch));
+            files.insert(panel("files"));
+            let count = self.files.iter().filter(|(_, selected)| *selected).count();
+            files.child().insert(
+                Text::new(format_args!("{count}/{} selected", self.files.len()))
+                    .color(Color::YELLOW),
+            );
+            files
+                .child()
+                .item(flex::item().grow())
+                .id(Id::new("file list"))
+                .build(
+                    UniformList::new(&mut self.file_scroll, 0..self.files.len())
+                        .clip(BoundsClip)
+                        .id(|_, index, _| Id::new(("file", index)))
+                        .build_scrollbar(
+                            |mut ui: Ui<'_>, index| {
+                                let press = ui.interact(interact::press());
+                                if !blocked && press.clicked {
+                                    self.selected = index;
+                                    self.files[index].1 = !self.files[index].1;
+                                    self.selected_field = None;
+                                }
+                                let (file, checked) = &self.files[index];
+                                ui.insert(
+                                    Text::new(format_args!(
+                                        "{} {}",
+                                        if *checked { "[✓]" } else { "[ ]" },
+                                        file.name
+                                    ))
+                                    .attributes(
+                                        if index == self.selected {
+                                            TextAttributes::INVERSE
+                                        } else {
+                                            TextAttributes::NONE
+                                        },
+                                    ),
+                                );
+                            },
+                            |mut ui: Ui<'_>| {
+                                ui.insert(Block::new().background(Color::Reset));
+                            },
+                            |mut ui: Ui<'_>, _| {
+                                ui.insert(Block::new().background(Color::DARK_GRAY));
+                            },
+                        ),
+                );
+        }
+        let mut settings_scroll = std::mem::take(&mut self.settings_scroll);
+        main.child()
+            .item(flex::item().width(Sizing::grow()).weight(2.0))
+            .build(|ui: Ui<'_>| {
+                let mut settings = ui.layout(flex::column().pad(1).align(Align::Stretch));
+                settings.insert(panel("settings"));
+                settings.child().item(flex::item().grow()).build(
+                    ScrollArea::new(&mut settings_scroll)
+                        .clip(BoundsClip)
+                        .build(|ui: Ui<'_>| {
+                            let mut column = ui.layout(flex::column().gap(1).align(Align::Stretch));
+                            for row in 0..2 {
+                                let mut controls = column
+                                    .child()
+                                    .item(flex::item().height(Sizing::fixed(4)))
+                                    .layout(flex::row().gap(1).align(Align::Stretch));
+                                for index in row * 3..row * 3 + 3 {
+                                    let (label, key, options) = SETTINGS[index];
+                                    let _ = controls.area(Id::new(("setting", key)));
+                                    let value = options[self.setting_selection(index)];
+                                    let enabled = index != 4
+                                        || self.config.output_format != OutputFormat::Mobi;
+                                    if controls
+                                        .child()
+                                        .id(Id::new(("setting", key)))
+                                        .item(flex::item().width(Sizing::grow()))
+                                        .build(|ui: Ui<'_>| {
+                                            control(
+                                                ui,
+                                                label,
+                                                key,
+                                                format_args!("{value} ▾"),
+                                                enabled,
+                                            )
+                                        })
+                                        && !blocked
+                                    {
+                                        self.handle_key(Key::Character(key), false);
+                                    }
+                                }
+                            }
+                            {
+                                let mut row = column
+                                    .child()
+                                    .item(flex::item().height(Sizing::fixed(4)))
+                                    .layout(flex::row().gap(1).align(Align::Stretch));
+                                for field in [Field::Quality, Field::Brightness, Field::Gamma] {
+                                    let selected = self.selected_field == Some(field);
+                                    let delta = row
+                                        .child()
+                                        .item(flex::item().width(Sizing::grow()))
+                                        .build(|ui: Ui<'_>| match field {
+                                            Field::Quality => match self.config.image_format {
+                                                ImageFormat::Jpeg { quality }
+                                                | ImageFormat::WebP { quality } => adjuster(
+                                                    ui,
+                                                    "quality",
+                                                    'u',
+                                                    format_args!("{quality}"),
+                                                    selected,
+                                                ),
+                                                ImageFormat::Png { compression } => adjuster(
+                                                    ui,
+                                                    "compression",
+                                                    'u',
+                                                    format_args!("{compression:?}"),
+                                                    selected,
+                                                ),
+                                            },
+                                            Field::Brightness => adjuster(
+                                                ui,
+                                                "brightness",
+                                                'b',
+                                                format_args!("{}", self.config.brightness),
+                                                selected,
+                                            ),
+                                            Field::Gamma => adjuster(
+                                                ui,
+                                                "gamma",
+                                                'g',
+                                                format_args!("{:.2}", self.config.gamma),
+                                                selected,
+                                            ),
+                                        });
+                                    if !blocked && delta != 0 {
+                                        self.selected_field = Some(field);
+                                        self.adjust(field, delta > 0, false);
+                                    }
+                                }
+                            }
+                            if column
+                                .child()
+                                .id(Id::new("device button"))
+                                .build(|ui: Ui<'_>| {
+                                    control(
+                                        ui,
+                                        "device",
+                                        'd',
+                                        format_args!(
+                                            "{} ({}×{})",
+                                            self.config.device.name,
+                                            self.config.device.dimensions.0,
+                                            self.config.device.dimensions.1
+                                        ),
+                                        true,
+                                    )
+                                })
+                                && !blocked
+                            {
+                                self.handle_key(Key::Character('d'), false);
+                            }
+                            if column
+                                .child()
+                                .id(Id::new("start button"))
+                                .item(flex::item().height(Sizing::fixed(3)))
+                                .build(|ui: Ui<'_>| {
+                                    button(
+                                        ui,
+                                        "start ⏵ [enter]",
+                                        self.files.iter().any(|(_, checked)| *checked),
+                                    )
+                                })
+                                && !blocked
+                            {
+                                start = true;
+                            }
+                        }),
+                );
+            });
+        self.settings_scroll = settings_scroll;
+        {
+            let mut preview = main
+                .child()
+                .item(flex::item().width(Sizing::grow()))
+                .layout(flex::column().pad(1).gap(1).align(Align::Stretch));
+            preview.insert(panel("preview"));
+            if let Some(loaded) = &self.preview.loaded {
+                preview.child().insert(Text::new(format_args!(
+                    "{}\npage {} of {}",
+                    self.files[loaded.file].0.name,
+                    loaded.page + 1,
+                    loaded.total_pages
+                )));
+            }
+            preview
+                .child()
+                .item(flex::item().grow())
+                .build(|mut ui: Ui<'_>| {
+                    if self.preview.loading {
+                        ui.insert(Text::new("loading…"));
+                    } else if let Some(error) = &self.preview.error {
+                        ui.insert(
+                            Text::new(error)
+                                .color(Color::YELLOW)
+                                .options(TextOptions::new().wrap(TextWrap::Word)),
+                        );
+                    } else if !matches!(
+                        self.modal.as_ref().map(|modal| modal.kind),
+                        Some(ModalKind::Help | ModalKind::Devices)
+                    ) {
+                        if let Some(loaded) = &self.preview.loaded {
+                            ui.insert(Image::new(&loaded.image).fit(ImageFit::Contain));
+                        }
+                    }
+                });
+            let changed =
+                self.preview.loaded.as_ref().is_none_or(|loaded| {
+                    loaded.file != self.selected || loaded.config != self.config
+                });
+            if preview
+                .child()
+                .item(flex::item().height(Sizing::fixed(3)))
+                .build(|ui: Ui<'_>| {
+                    button(ui, "load preview [p]", changed && !self.preview.loading)
+                })
+                && !blocked
+            {
+                self.handle_key(Key::Character('p'), false);
+            }
+            let mut navigation = preview
+                .child()
+                .item(flex::item().height(Sizing::fixed(3)))
+                .layout(flex::row().gap(1).align(Align::Stretch));
+            for (label, direction) in [("◀ prev", -1), ("random", 0), ("next ▶", 1)] {
+                if navigation
+                    .child()
+                    .item(flex::item().width(Sizing::grow()))
+                    .build(|ui: Ui<'_>| {
+                        button(
+                            ui,
+                            label,
+                            !self.preview.loading && self.preview.loaded.is_some(),
+                        )
+                    })
+                    && !blocked
+                {
+                    let page = self
+                        .preview
+                        .loaded
+                        .as_ref()
+                        .map(|loaded| loaded.page)
+                        .unwrap_or(0);
+                    let file = self.preview.loaded.as_ref().unwrap().file;
+                    self.request_preview(
+                        file,
+                        match direction {
+                            -1 => Some(page.saturating_sub(1)),
+                            1 => Some(page.saturating_add(1)),
+                            _ => None,
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(mut modal) = self.modal.take() {
+            let screen = main.screen().size();
+            let (title, count) = match modal.kind {
+                ModalKind::Help => ("help [h/esc]", KEYBINDINGS.len()),
+                ModalKind::Devices => ("select device [esc]", DEVICE_PRESETS.len()),
+                ModalKind::Setting(index) => (SETTINGS[index].0, SETTINGS[index].2.len()),
+            };
+            let dropdown = matches!(modal.kind, ModalKind::Setting(_));
+            let (x, y, width, height) = if let ModalKind::Setting(index) = modal.kind {
+                let area = main
+                    .area(Id::new(("setting", SETTINGS[index].1)))
+                    .unwrap_or_default();
+                let width = (SETTINGS[index]
+                    .2
+                    .iter()
+                    .map(|option| option.len())
+                    .max()
+                    .unwrap_or(0) as i32
+                    + 4)
+                .max(area.width)
+                .min(screen.width);
+                let height = (count as i32 + 2).min(screen.height);
+                let x = area.x.clamp(0, (screen.width - width).max(0));
+                let y = if area.y + area.height + height <= screen.height {
+                    area.y + area.height
+                } else {
+                    (area.y - height).max(0).min(screen.height - height)
+                };
+                (x, y, width, height)
+            } else {
+                let width = (screen.width - 4).clamp(0, 96);
+                let height = (screen.height - 4).clamp(0, 28);
+                (
+                    (screen.width - width) / 2,
+                    (screen.height - height) / 2,
+                    width,
+                    height,
+                )
+            };
+            let mut overlay = main
+                .child()
+                .id(Id::new("modal backdrop"))
+                .parent(blit::NodeTarget::Root)
+                .z_index(1)
+                .layout(
+                    absolute::place(())
+                        .target(blit::NodeTarget::Root)
+                        .width(absolute::Sizing::full())
+                        .height(absolute::Sizing::full()),
+                );
+            let mut close = overlay.interact(interact::press()).clicked;
+            overlay.interact(interact::scroll());
+            if !dropdown {
+                overlay.insert(Tint::new([0, 0, 0], 150));
+            }
+            let mut popup = overlay.child().id(Id::new("modal popup")).layout(
+                absolute::place(
+                    flex::column()
+                        .pad(1)
+                        .gap(if dropdown { 0 } else { 1 })
+                        .align(Align::Stretch),
+                )
+                .x(x)
+                .y(y)
+                .width(absolute::Sizing::fixed(width))
+                .height(absolute::Sizing::fixed(height)),
+            );
+            popup.insert(panel(title));
+            let mut content = popup
+                .child()
+                .item(flex::item().grow())
+                .layout(flex::row().gap(1).align(Align::Stretch));
+            let mut confirm = false;
+            content
+                .child()
+                .item(flex::item().width(Sizing::grow()))
+                .id(Id::new("modal list"))
+                .build(
+                    UniformList::new(&mut modal.scroll, 0..count)
+                        .clip(BoundsClip)
+                        .id(|_, index, _| Id::new(("modal row", index)))
+                        .build(|mut ui: Ui<'_>, index| {
+                            if ui.interact(interact::press()).clicked {
+                                modal.selected = index;
+                                confirm = dropdown;
+                            }
+                            let attributes = if modal.selected == index {
+                                TextAttributes::INVERSE
+                            } else {
+                                TextAttributes::NONE
+                            };
+                            match modal.kind {
+                                ModalKind::Help => {
+                                    let binding = &KEYBINDINGS[index];
+                                    ui.insert(
+                                        Text::new(format_args!(
+                                            "{:<12} {}",
+                                            binding.key, binding.action
+                                        ))
+                                        .attributes(attributes),
+                                    );
+                                }
+                                ModalKind::Devices => {
+                                    let device = &DEVICE_PRESETS[index];
+                                    ui.insert(
+                                        Text::new(format_args!(
+                                            "{:<20} {:>4}×{:<4} {}",
+                                            device.name,
+                                            device.dimensions.0,
+                                            device.dimensions.1,
+                                            if *device == self.config.device {
+                                                "✓"
+                                            } else {
+                                                ""
+                                            }
+                                        ))
+                                        .attributes(attributes),
+                                    );
+                                }
+                                ModalKind::Setting(setting) => {
+                                    ui.insert(
+                                        Text::new(SETTINGS[setting].2[index])
+                                            .attributes(attributes),
+                                    );
+                                }
+                            }
+                        }),
+                );
+            if modal.kind == ModalKind::Help {
+                content
+                    .child()
+                    .item(flex::item().width(Sizing::grow()))
+                    .insert(
+                        Text::new(KEYBINDINGS[modal.selected].docs)
+                            .options(TextOptions::new().wrap(TextWrap::Word)),
+                    );
+            }
+            drop(content);
+            if !dropdown {
+                let mut buttons = popup
+                    .child()
+                    .item(flex::item().height(Sizing::fixed(3)))
+                    .layout(flex::row().gap(1).align(Align::Stretch));
+                confirm = modal.kind == ModalKind::Devices
+                    && buttons
+                        .child()
+                        .item(flex::item().width(Sizing::grow()))
+                        .build(|ui: Ui<'_>| button(ui, "confirm [enter]", true));
+                close |= buttons
+                    .child()
+                    .item(flex::item().width(Sizing::grow()))
+                    .build(|ui: Ui<'_>| button(ui, "close [esc]", true));
+            }
+            drop(popup);
+            drop(overlay);
+            if confirm {
+                match modal.kind {
+                    ModalKind::Devices => {
+                        self.config.device = DEVICE_PRESETS[modal.selected].clone()
+                    }
+                    ModalKind::Setting(index) => self.apply_setting(index, modal.selected),
+                    ModalKind::Help => {}
+                }
+            }
+            if confirm || close {
+                main.request_frame();
+            } else {
+                self.modal = Some(modal);
+            }
+        }
+        start
     }
 
-    pub fn handle_key(&mut self, key: KeyEvent) {
-        if key.code == KeyCode::Esc {
-            self.modal_state = ModalState::None;
-            self.selected_field = None;
-            return;
-        }
-
-        match &mut self.modal_state {
-            ModalState::DeviceSelector(selector) => {
-                if key.code == KeyCode::Char('d') {
-                    self.modal_state = ModalState::None;
-                    return;
+    pub fn handle_key(&mut self, key: Key, fine: bool) -> bool {
+        if let Some(mut modal) = self.modal.take() {
+            let count = match modal.kind {
+                ModalKind::Help => KEYBINDINGS.len(),
+                ModalKind::Devices => DEVICE_PRESETS.len(),
+                ModalKind::Setting(index) => SETTINGS[index].2.len(),
+            };
+            match key {
+                Key::Escape => return false,
+                Key::Character('h') if modal.kind == ModalKind::Help => return false,
+                Key::Character('d') if modal.kind == ModalKind::Devices => return false,
+                Key::Enter if modal.kind == ModalKind::Devices => {
+                    self.config.device = DEVICE_PRESETS[modal.selected].clone();
+                    return false;
                 }
-
-                if let Some(preset) = selector.handle_key(key) {
-                    self.modal_state = ModalState::None;
-                    self.config.device = preset;
-                    return;
+                Key::Enter if matches!(modal.kind, ModalKind::Setting(_)) => {
+                    if let ModalKind::Setting(index) = modal.kind {
+                        self.apply_setting(index, modal.selected);
+                    }
+                    return false;
                 }
-            }
-            ModalState::Help(help_state) => match key.code {
-                KeyCode::Char('h') => {
-                    self.modal_state = ModalState::None;
-                    return;
+                Key::ArrowUp | Key::Character('k') => {
+                    modal.selected = if modal.kind == ModalKind::Help {
+                        (modal.selected + count - 1) % count
+                    } else {
+                        modal.selected.saturating_sub(1)
+                    };
+                    modal.scroll.scroll_to_widget(
+                        Id::new(("modal row", modal.selected)),
+                        Animation::default(),
+                        AnimationOptions::default(),
+                    );
                 }
-                KeyCode::Up | KeyCode::Char('k') => {
-                    help_state.select_previous();
-                }
-                KeyCode::Down | KeyCode::Char('j') => {
-                    help_state.select_next();
+                Key::ArrowDown | Key::Character('j') => {
+                    modal.selected = if modal.kind == ModalKind::Help {
+                        (modal.selected + 1) % count
+                    } else {
+                        (modal.selected + 1).min(count - 1)
+                    };
+                    modal.scroll.scroll_to_widget(
+                        Id::new(("modal row", modal.selected)),
+                        Animation::default(),
+                        AnimationOptions::default(),
+                    );
                 }
                 _ => {}
-            },
-            ModalState::None => {}
+            }
+            self.modal = Some(modal);
+            return false;
         }
-
-        match key.code {
-            KeyCode::Char('h') => {
-                self.modal_state = ModalState::Help(HelpState::new());
+        match key {
+            Key::Enter => return self.files.iter().any(|(_, checked)| *checked),
+            Key::Escape => self.selected_field = None,
+            Key::ArrowUp | Key::Character('k') => self.selected = self.selected.saturating_sub(1),
+            Key::ArrowDown | Key::Character('j') => {
+                self.selected = (self.selected + 1).min(self.files.len().saturating_sub(1))
             }
-            KeyCode::Enter => {
-                self.send_start_processing();
-            }
-            // File list navigation
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.select_previous();
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.select_next();
-            }
-            KeyCode::Char(' ') => {
-                if let Some(selected) = self.file_list_state.selected() {
-                    self.files[selected].1 = !self.files[selected].1;
+            Key::Character(' ') => {
+                if let Some((_, checked)) = self.files.get_mut(self.selected) {
+                    *checked = !*checked;
                 }
             }
-            KeyCode::Char('a') => {
-                let all_selected = self.files.iter().all(|(_, selected)| *selected);
-                for (_, selected) in &mut self.files {
-                    *selected = !all_selected;
+            Key::Character('a') => {
+                let checked = !self.files.iter().all(|(_, checked)| *checked);
+                for file in &mut self.files {
+                    file.1 = checked;
                 }
             }
+            Key::Character(character @ ('m' | 's' | 'c' | 'f' | 'i' | 'o')) => {
+                if character == 'i' && self.config.output_format == OutputFormat::Mobi {
+                    return false;
+                }
+                let index = SETTINGS
+                    .iter()
+                    .position(|(_, key, _)| *key == character)
+                    .unwrap();
+                self.modal = Some(Modal {
+                    kind: ModalKind::Setting(index),
+                    selected: self.setting_selection(index),
+                    scroll: ScrollState::new(),
+                });
+            }
+            Key::Character('u') => self.selected_field = Some(Field::Quality),
+            Key::Character('b') => self.selected_field = Some(Field::Brightness),
+            Key::Character('g') => self.selected_field = Some(Field::Gamma),
+            Key::ArrowLeft | Key::ArrowRight => {
+                if let Some(field) = self.selected_field {
+                    self.adjust(field, key == Key::ArrowRight, fine);
+                }
+            }
+            Key::Character('p') => {
+                let page = self
+                    .preview
+                    .loaded
+                    .as_ref()
+                    .filter(|loaded| loaded.file == self.selected)
+                    .map_or(0, |loaded| loaded.page);
+                self.request_preview(self.selected, Some(page));
+            }
+            Key::Character('h') | Key::Character('d') => {
+                let kind = if key == Key::Character('h') {
+                    ModalKind::Help
+                } else {
+                    ModalKind::Devices
+                };
+                let selected = if kind == ModalKind::Devices {
+                    DEVICE_PRESETS
+                        .iter()
+                        .position(|device| *device == self.config.device)
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let mut scroll = ScrollState::new();
+                scroll.scroll_to_widget(
+                    Id::new(("modal row", selected)),
+                    Animation::default(),
+                    AnimationOptions::default(),
+                );
+                self.modal = Some(Modal {
+                    kind,
+                    selected,
+                    scroll,
+                });
+            }
+            _ => {}
+        }
+        if matches!(
+            key,
+            Key::ArrowUp | Key::ArrowDown | Key::Character('j' | 'k')
+        ) {
+            self.file_scroll.scroll_to_widget(
+                Id::new(("file", self.selected)),
+                Animation::default(),
+                AnimationOptions::default(),
+            );
+        }
+        false
+    }
 
-            // Settings toggles
-            KeyCode::Char('m') => {
-                self.config.right_to_left = !self.config.right_to_left;
+    fn setting_selection(&self, setting: usize) -> usize {
+        match setting {
+            0 => usize::from(self.config.right_to_left),
+            1 => match self.config.split {
+                SplitStrategy::None => 0,
+                SplitStrategy::Split => 1,
+                SplitStrategy::Rotate => 2,
+                SplitStrategy::RotateAndSplit => 3,
+            },
+            2 => usize::from(self.config.auto_crop),
+            3 => match self.config.output_format {
+                OutputFormat::Mobi => 0,
+                OutputFormat::Epub => 1,
+                OutputFormat::Cbz => 2,
+            },
+            4 => match self.config.image_format {
+                ImageFormat::Jpeg { .. } => 0,
+                ImageFormat::Png { .. } => 1,
+                ImageFormat::WebP { .. } => 2,
+            },
+            _ => match self.config.margin_color {
+                None => 0,
+                Some(0) => 1,
+                Some(_) => 2,
+            },
+        }
+    }
+
+    fn apply_setting(&mut self, setting: usize, selected: usize) {
+        if self.setting_selection(setting) == selected {
+            return;
+        }
+        let quality = match self.config.image_format {
+            ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => quality,
+            ImageFormat::Png { .. } => 85,
+        };
+        match setting {
+            0 => self.config.right_to_left = selected == 1,
+            1 => {
+                self.config.split = [
+                    SplitStrategy::None,
+                    SplitStrategy::Split,
+                    SplitStrategy::Rotate,
+                    SplitStrategy::RotateAndSplit,
+                ][selected]
             }
-            KeyCode::Char('s') => {
-                use crate::comic::SplitStrategy;
-                self.config.split = match self.config.split {
-                    SplitStrategy::None => SplitStrategy::Split,
-                    SplitStrategy::Split => SplitStrategy::Rotate,
-                    SplitStrategy::Rotate => SplitStrategy::RotateAndSplit,
-                    SplitStrategy::RotateAndSplit => SplitStrategy::None,
-                };
-            }
-            KeyCode::Char('c') => {
-                self.config.auto_crop = !self.config.auto_crop;
-            }
-            KeyCode::Char('f') => {
-                self.config.output_format = match self.config.output_format {
-                    OutputFormat::Mobi => OutputFormat::Epub,
-                    OutputFormat::Epub => OutputFormat::Cbz,
-                    OutputFormat::Cbz => OutputFormat::Mobi,
-                };
-                // Reset to JPEG when switching to Mobi
+            2 => self.config.auto_crop = selected == 1,
+            3 => {
+                self.config.output_format =
+                    [OutputFormat::Mobi, OutputFormat::Epub, OutputFormat::Cbz][selected];
                 if self.config.output_format == OutputFormat::Mobi {
-                    // Get current quality from existing format if it's JPEG/WebP
-                    let quality = match self.config.image_format {
-                        ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => quality,
-                        _ => 85, // Default quality
-                    };
                     self.config.image_format = ImageFormat::Jpeg { quality };
                 }
             }
-            KeyCode::Char('u') => {
-                self.selected_field = Some(SelectedField::Quality);
-            }
-            KeyCode::Char('b') => {
-                self.selected_field = Some(SelectedField::Brightness);
-            }
-            KeyCode::Char('g') => {
-                self.selected_field = Some(SelectedField::Gamma);
-            }
-            KeyCode::Char('d') => {
-                self.modal_state = ModalState::DeviceSelector(DeviceSelectorState::new(
-                    self.config.device.clone(),
-                ));
-            }
-            KeyCode::Char('o') => {
-                self.config.margin_color = match self.config.margin_color {
-                    None => Some(0),
-                    Some(0) => Some(255),
-                    Some(_) => None,
-                };
-            }
-            KeyCode::Char('i') => {
-                if self.config.output_format != OutputFormat::Mobi {
-                    self.config.image_format = self.config.image_format.cycle();
+            4 => {
+                self.config.image_format = match selected {
+                    0 => ImageFormat::Jpeg { quality },
+                    1 => ImageFormat::Png {
+                        compression: PngCompression::Default,
+                    },
+                    _ => ImageFormat::WebP { quality },
                 }
             }
-            KeyCode::Char('p') => {
-                self.load_preview();
-            }
-            KeyCode::Left => {
-                if let Some(field) = self.selected_field {
-                    let is_fine = key
-                        .modifiers
-                        .contains(ratatui::crossterm::event::KeyModifiers::SHIFT);
-                    self.adjust_setting(field, false, is_fine);
-                }
-            }
-            KeyCode::Right => {
-                if let Some(field) = self.selected_field {
-                    let is_fine = key
-                        .modifiers
-                        .contains(ratatui::crossterm::event::KeyModifiers::SHIFT);
-                    self.adjust_setting(field, true, is_fine);
-                }
-            }
-
-            _ => {}
+            _ => self.config.margin_color = [None, Some(0), Some(255)][selected],
         }
     }
 
-    fn send_start_processing(&self) {
-        let selected_paths: Vec<PathBuf> = self
-            .files
-            .iter()
-            .filter(|(_, selected)| *selected)
-            .map(|(file, _)| file.archive_path.clone())
-            .collect();
+    fn adjust(&mut self, field: Field, increase: bool, fine: bool) {
+        match field {
+            Field::Quality => self.config.image_format.adjust_quality(increase, fine),
+            Field::Brightness => {
+                self.config.brightness = (self.config.brightness
+                    + if increase {
+                        if fine {
+                            1
+                        } else {
+                            5
+                        }
+                    } else if fine {
+                        -1
+                    } else {
+                        -5
+                    })
+                .clamp(-100, 100);
+            }
+            Field::Gamma => {
+                let step = if fine { 0.05 } else { 0.1 };
+                self.config.gamma =
+                    (self.config.gamma + if increase { step } else { -step }).clamp(0.1, 3.0);
+            }
+        }
+    }
 
-        if !selected_paths.is_empty() {
-            let _ = self.event_tx.send(crate::Event::StartProcessing {
-                files: selected_paths,
+    fn request_preview(&mut self, index: usize, page: Option<usize>) {
+        if let Some((file, _)) = self.files.get(index) {
+            self.preview.generation += 1;
+            self.preview.loading = true;
+            self.preview.error = None;
+            let _ = self.preview_tx.send(PreviewRequest {
+                generation: self.preview.generation,
+                file: index,
+                path: file.archive_path.clone(),
                 config: self.config.clone(),
-                output_dir: self.output_dir.clone(),
+                page,
             });
         }
     }
 
-    pub fn handle_mouse(&mut self, mouse: ratatui::crossterm::event::MouseEvent) {
-        match mouse.kind {
-            MouseEventKind::Up(MouseButton::Left) | MouseEventKind::Down(MouseButton::Left) => {
-                self.last_mouse_click = Some(mouse);
-            }
-            MouseEventKind::ScrollUp => match &mut self.modal_state {
-                ModalState::DeviceSelector(s) => {
-                    s.select_previous();
-                }
-                ModalState::Help(help_state) => {
-                    help_state.select_previous();
-                }
-                ModalState::None => {
-                    self.select_previous();
-                }
-            },
-            MouseEventKind::ScrollDown => match &mut self.modal_state {
-                ModalState::DeviceSelector(s) => {
-                    s.select_next();
-                }
-                ModalState::Help(help_state) => {
-                    help_state.select_next();
-                }
-                ModalState::None => {
-                    self.select_next();
-                }
-            },
-            _ => {}
+    pub fn handle_preview(&mut self, event: PreviewEvent, context: &mut TuiContext) {
+        if event.generation != self.preview.generation {
+            return;
         }
-    }
-
-    // request a preview for the selected file
-    fn load_preview(&mut self) {
-        if let Some(file_idx) = self.file_list_state.selected() {
-            if let Some((file, _)) = self.files.get(file_idx) {
-                self.preview_state.protocol_state = PreviewProtocolState::None;
-
-                let idx = self
-                    .preview_state
-                    .loaded_image
-                    .as_ref()
-                    .filter(|i| i.file_idx == file_idx)
-                    .map(|i| i.page_idx)
-                    .unwrap_or(0);
-
-                let _ = self
-                    .preview_state
-                    .preview_tx
-                    .send(PreviewRequest::LoadFile {
-                        archive_path: file.archive_path.clone(),
-                        config: self.config.clone(),
-                        page_idx: Some(idx),
-                        file_idx,
-                    });
+        self.preview.loading = false;
+        match event.result {
+            Ok(data) => {
+                self.preview.loaded = Some(LoadedPreview {
+                    file: data.file,
+                    page: data.page,
+                    total_pages: data.total_pages,
+                    config: data.config,
+                    image: context.renderer_mut().create_image(data.image),
+                })
             }
-        }
-    }
-
-    // request a random page preview for the selected file
-    fn request_random_preview_for_current(&mut self) {
-        if let Some(file) = self.preview_state.loaded_image.as_ref() {
-            self.preview_state.protocol_state = PreviewProtocolState::None;
-
-            let _ = self
-                .preview_state
-                .preview_tx
-                .send(PreviewRequest::LoadFile {
-                    archive_path: file.archive_path.clone(),
-                    config: self.config.clone(),
-                    page_idx: None,
-                    file_idx: file.file_idx,
-                });
-        }
-    }
-
-    // navigate to next page in preview
-    fn next_preview_page(&mut self) {
-        if let Some(file) = self.preview_state.loaded_image.as_ref() {
-            self.preview_state.protocol_state = PreviewProtocolState::None;
-
-            let next_idx = file.page_idx.saturating_add(1);
-
-            let _ = self
-                .preview_state
-                .preview_tx
-                .send(PreviewRequest::LoadFile {
-                    archive_path: file.archive_path.clone(),
-                    config: self.config.clone(),
-                    page_idx: Some(next_idx),
-                    file_idx: file.file_idx,
-                });
-        }
-    }
-
-    // navigate to previous page in preview
-    fn previous_preview_page(&mut self) {
-        if let Some(file) = self.preview_state.loaded_image.as_ref() {
-            self.preview_state.protocol_state = PreviewProtocolState::None;
-
-            let prev_idx = file.page_idx.saturating_sub(1);
-
-            let _ = self
-                .preview_state
-                .preview_tx
-                .send(PreviewRequest::LoadFile {
-                    archive_path: file.archive_path.clone(),
-                    config: self.config.clone(),
-                    page_idx: Some(prev_idx),
-                    file_idx: file.file_idx,
-                });
-        }
-    }
-
-    // update picker and reload the current image
-    pub fn update_picker(&mut self, new_picker: Picker) {
-        self.preview_state.picker = new_picker;
-        self.preview_state.protocol_state = PreviewProtocolState::None;
-        if let Some(loaded_image) = self.preview_state.loaded_image.as_ref() {
-            let _ = self
-                .preview_state
-                .preview_tx
-                .send(PreviewRequest::LoadFile {
-                    archive_path: loaded_image.archive_path.clone(),
-                    config: self.config.clone(),
-                    page_idx: Some(loaded_image.page_idx),
-                    file_idx: loaded_image.file_idx,
-                });
-        }
-    }
-
-    fn select_previous(&mut self) {
-        if let Some(selected) = self.file_list_state.selected() {
-            if selected > 0 {
-                self.file_list_state.select(Some(selected - 1));
-            }
-        }
-    }
-
-    fn select_next(&mut self) {
-        if let Some(selected) = self.file_list_state.selected() {
-            if selected < self.files.len() - 1 {
-                self.file_list_state.select(Some(selected + 1));
-            }
-        }
-    }
-
-    fn adjust_setting(&mut self, field: SelectedField, increase: bool, is_fine: bool) {
-        match field {
-            SelectedField::Quality => {
-                self.config.image_format.adjust_quality(increase, is_fine);
-            }
-            SelectedField::Brightness => {
-                let step = if is_fine { 1 } else { 5 };
-                let current = self.config.brightness;
-                self.config.brightness = if increase {
-                    (current + step).min(100)
-                } else {
-                    (current - step).max(-100)
-                };
-            }
-            SelectedField::Gamma => {
-                let step = if is_fine { 0.05 } else { 0.1 };
-                let current = self.config.gamma;
-                self.config.gamma = if increase {
-                    (current + step).min(3.0)
-                } else {
-                    (current - step).max(0.1)
-                };
-            }
-        };
-    }
-
-    pub fn handle_event(&mut self, event: ConfigEvent) {
-        match event {
-            ConfigEvent::ImageLoaded {
-                file_idx,
-                page_idx,
-                total_pages,
-                image,
-                archive_path,
-                config,
-            } => {
-                self.preview_state.loaded_image = Some(LoadedPreviewImage {
-                    file_idx,
-                    page_idx,
-                    total_pages,
-                    archive_path,
-                    width: image.width(),
-                    height: image.height(),
-                    config,
-                });
-                let protocol = self.preview_state.picker.new_resize_protocol(image);
-                let thread_protocol =
-                    ThreadProtocol::new(self.preview_state.resize_tx.clone(), Some(protocol));
-                self.preview_state.protocol_state =
-                    PreviewProtocolState::PendingResize { thread_protocol };
-            }
-            ConfigEvent::ResizeComplete(response) => match &mut self.preview_state.protocol_state {
-                PreviewProtocolState::PendingResize { thread_protocol } => {
-                    if thread_protocol.update_resized_protocol(response) {
-                        if let PreviewProtocolState::PendingResize { thread_protocol } =
-                            std::mem::replace(
-                                &mut self.preview_state.protocol_state,
-                                PreviewProtocolState::None,
-                            )
-                        {
-                            self.preview_state.protocol_state =
-                                PreviewProtocolState::Ready { thread_protocol };
-                        }
-                    }
-                }
-                PreviewProtocolState::Ready { thread_protocol } => {
-                    let _ = thread_protocol.update_resized_protocol(response);
-                }
-                PreviewProtocolState::None => {
-                    log::warn!("ResizeComplete received but no protocol exists");
-                }
-            },
-            ConfigEvent::Error(err) => {
-                tracing::warn!("Preview error: {}", err);
-            }
+            Err(error) => self.preview.error = Some(error),
         }
     }
 }
 
-pub struct ConfigScreen<'a> {
-    state: &'a mut ConfigState,
-}
-
-impl<'a> ConfigScreen<'a> {
-    pub fn new(state: &'a mut ConfigState) -> Self {
-        Self { state }
-    }
-}
-
-impl<'a> Widget for ConfigScreen<'a> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        buf.set_style(area, Style::default().bg(self.state.theme.background));
-
-        let [header_area, main_area, footer_area] = Layout::vertical([
-            Constraint::Length(3), // Header
-            Constraint::Min(0),    // Main content
-            Constraint::Length(3), // Footer
-        ])
-        .areas(area);
-
-        super::render_title(&self.state.theme).render(header_area, buf);
-
-        let [file_list_area, settings_area, preview_area] = Layout::horizontal([
-            Constraint::Fill(1),
-            Constraint::Fill(2),
-            Constraint::Fill(1),
-        ])
-        .areas(main_area);
-
-        FileListWidget::new(self.state).render(file_list_area, buf);
-
-        SettingsWidget::new(self.state).render(settings_area, buf);
-
-        PreviewWidget::new(self.state).render(preview_area, buf);
-
-        let footer_text = if self.state.selected_field.is_some() {
-            "←/→: adjust | shift+←/→: fine adjust | esc: cancel | h: help | t: theme | q: quit"
-        } else {
-            "↑/↓/j/k: navigate | space: toggle | a: all | h: help | t: theme | q: quit"
-        };
-        let footer = Paragraph::new(footer_text)
-            .style(Style::default().fg(self.state.theme.content))
-            .alignment(Alignment::Center)
-            .block(themed_block(None, &self.state.theme));
-        footer.render(footer_area, buf);
-
-        match &mut self.state.modal_state {
-            ModalState::Help(help_state) => {
-                render_help_popup(area, buf, &self.state.theme, help_state)
-            }
-            ModalState::DeviceSelector(_) => {
-                device_selector::render_device_selector_popup(area, buf, self.state);
-            }
-            ModalState::None => {}
-        }
-
-        self.state.last_mouse_click = None;
-    }
-}
-
-struct FileListWidget<'a> {
-    state: &'a mut ConfigState,
-}
-
-impl<'a> FileListWidget<'a> {
-    fn new(state: &'a mut ConfigState) -> Self {
-        Self { state }
-    }
-}
-
-impl<'a> Widget for FileListWidget<'a> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        if let Some(mouse) = self.state.last_mouse_click {
-            if area.contains(Position::new(mouse.column, mouse.row)) {
-                self.state.selected_field = None;
-            }
-        }
-
-        let items: Vec<ListItem> = self
-            .state
-            .files
-            .iter()
-            .map(|(file, selected)| {
-                let checkbox = if *selected { "[✓]" } else { "[ ]" };
-                let content = format!("{} {}", checkbox, file.name);
-                ListItem::new(content).style(self.state.theme.content)
-            })
-            .collect();
-
-        let selected_count = self
-            .state
-            .files
-            .iter()
-            .filter(|(_, selected)| *selected)
-            .count();
-
-        let list = List::new(items)
-            .block(
-                themed_block(Some("files"), &self.state.theme).title(
-                    Line::from(format!("{selected_count}"))
-                        .right_aligned()
-                        .style(self.state.theme.accent),
-                ),
-            )
-            .highlight_style(Style::default().add_modifier(Modifier::REVERSED))
-            .highlight_symbol("> ");
-
-        StatefulWidget::render(list, area, buf, &mut self.state.file_list_state);
-    }
-}
-
-struct SettingsWidget<'a> {
-    state: &'a mut ConfigState,
-}
-
-impl<'a> SettingsWidget<'a> {
-    fn new(state: &'a mut ConfigState) -> Self {
-        Self { state }
-    }
-
-    fn render_adjustable_setting(
-        &mut self,
-        label: &str,
-        value: &str,
-        key: &str,
-        area: Rect,
-        buf: &mut Buffer,
-        selected: bool,
-        mut on_select: impl FnMut(&mut ConfigState),
-        mut on_adjust: impl FnMut(&mut ConfigState, bool),
-    ) {
-        let style = if selected {
-            Style::default().fg(self.state.theme.accent).underlined()
-        } else {
-            Style::default().fg(self.state.theme.content)
-        };
-
-        let [header_area, buttons_area] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(3)]).areas(area);
-
-        let [text_area, shortcut_area] = Layout::horizontal([
-            Constraint::Length(label.len() as u16 + 1),
-            Constraint::Length(key.len() as u16 + 1),
-        ])
-        .flex(Flex::SpaceBetween)
-        .areas(header_area);
-
-        Paragraph::new(label).style(style).render(text_area, buf);
-
-        Paragraph::new(format!(" {}", key))
-            .style(Style::default().fg(self.state.theme.accent))
-            .render(shortcut_area, buf);
-
-        let total_width = buttons_area.width;
-        let third = total_width / 3;
-        let button_width = if third % 2 == 0 && third > 1 {
-            third - 1
-        } else {
-            third
-        };
-
-        let [minus_area, value_area, plus_area] = Layout::horizontal([
-            Constraint::Length(button_width),
-            Constraint::Min(0),
-            Constraint::Length(button_width),
-        ])
-        .areas(buttons_area);
-
-        // Render [-] button
-        base_button("-", self.state)
-            .on_click(|| {
-                on_select(self.state);
-                on_adjust(self.state, false);
-            })
-            .render(minus_area, buf);
-
-        let [value_layout] = Layout::vertical([Constraint::Length(1)])
-            .flex(Flex::Center)
-            .areas(value_area);
-
-        Paragraph::new(value)
-            .style(
-                Style::default()
-                    .fg(self.state.theme.primary)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .alignment(Alignment::Center)
-            .render(value_layout, buf);
-
-        base_button("+", self.state)
-            .on_click(|| {
-                on_select(self.state);
-                on_adjust(self.state, true);
-            })
-            .render(plus_area, buf);
-    }
-
-    fn render_device_selector_button(&mut self, area: Rect, buf: &mut Buffer) {
-        let current_preset = &self.state.config.device;
-        let (width, height) = current_preset.dimensions;
-        let button_text = format!("{} ({}x{})", current_preset.name, width, height);
-
-        base_button(button_text, self.state)
-            .on_click(|| {
-                // make sure the mouse click is not used in the popup layer
-                self.state.last_mouse_click = None;
-                self.state.modal_state = ModalState::DeviceSelector(DeviceSelectorState::new(
-                    self.state.config.device.clone(),
-                ));
-            })
-            .label("device")
-            .hint("[d]")
-            .render(area, buf);
-    }
-}
-
-impl<'a> Widget for SettingsWidget<'a> {
-    fn render(mut self, area: Rect, buf: &mut Buffer) {
-        let block = themed_block(Some("settings"), &self.state.theme);
-        let inner = block.inner(area);
-        block.render(area, buf);
-
-        let [row1, row2, buttons_area, device_selector_area, process_button_area] =
-            Layout::vertical([
-                Constraint::Length(4), // toggle buttons 1
-                Constraint::Length(4), // toggle buttons 2
-                Constraint::Length(4), // buttons (quality, brightness, contrast)
-                Constraint::Length(4), // device selector button
-                Constraint::Min(3),    // bottom button
-            ])
-            .flex(Flex::Start)
-            .spacing(1)
-            .areas(padding(inner, Constraint::Length(1), Side::Top));
-
-        let [reading_direction_area, split_double_pages_area, auto_crop_area] =
-            Layout::horizontal([Constraint::Ratio(1, 3); 3])
-                .spacing(2)
-                .areas(row1);
-
-        // Second row: output format, image format, margin color
-        let [output_format_area, image_format_area, margin_color_area] =
-            Layout::horizontal([Constraint::Ratio(1, 3); 3])
-                .spacing(2)
-                .areas(row2);
-
-        base_button(
-            if self.state.config.right_to_left {
-                "right to left (manga)"
-            } else {
-                "left to right"
-            },
-            self.state,
-        )
-        .label("reading direction")
-        .hint("[m]")
-        .on_click(|| {
-            self.state.config.right_to_left = !self.state.config.right_to_left;
-        })
-        .render(reading_direction_area, buf);
-
-        base_button(
-            match self.state.config.split {
-                SplitStrategy::None => "none",
-                SplitStrategy::Split => "split",
-                SplitStrategy::Rotate => "rotate",
-                SplitStrategy::RotateAndSplit => "split & rotate",
-            },
-            self.state,
-        )
-        .label("spread splitter")
-        .hint("[s]")
-        .on_click(|| {
-            self.state.config.split = match self.state.config.split {
-                SplitStrategy::None => SplitStrategy::Split,
-                SplitStrategy::Split => SplitStrategy::Rotate,
-                SplitStrategy::Rotate => SplitStrategy::RotateAndSplit,
-                SplitStrategy::RotateAndSplit => SplitStrategy::None,
-            };
-        })
-        .render(split_double_pages_area, buf);
-
-        base_button(
-            if self.state.config.auto_crop {
-                "yes"
-            } else {
-                "no"
-            },
-            self.state,
-        )
-        .label("auto crop")
-        .hint("[c]")
-        .on_click(|| {
-            self.state.config.auto_crop = !self.state.config.auto_crop;
-        })
-        .render(auto_crop_area, buf);
-
-        // Second row buttons
-        base_button(
-            match self.state.config.output_format {
-                OutputFormat::Mobi => "AZW3/MOBI",
-                OutputFormat::Epub => "EPUB",
-                OutputFormat::Cbz => "CBZ",
-            },
-            self.state,
-        )
-        .label("output format")
-        .hint("[f]")
-        .on_click(|| {
-            self.state.config.output_format = match self.state.config.output_format {
-                OutputFormat::Mobi => OutputFormat::Epub,
-                OutputFormat::Epub => OutputFormat::Cbz,
-                OutputFormat::Cbz => OutputFormat::Mobi,
-            };
-            // Reset to JPEG when switching to Mobi
-            if self.state.config.output_format == OutputFormat::Mobi {
-                // Get current quality from existing format if it's JPEG/WebP
-                let quality = match self.state.config.image_format {
-                    ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => quality,
-                    _ => 85, // Default quality
-                };
-                self.state.config.image_format = ImageFormat::Jpeg { quality };
-            }
-        })
-        .render(output_format_area, buf);
-
-        let format_text = match self.state.config.image_format {
-            ImageFormat::Jpeg { .. } => "JPEG",
-            ImageFormat::Png { .. } => "PNG",
-            ImageFormat::WebP { .. } => "WebP",
-        };
-
-        base_button(format_text, self.state)
-            .label("image format")
-            .hint("[i]")
-            .on_click(|| {
-                self.state.config.image_format = self.state.config.image_format.cycle();
-            })
-            .enabled(self.state.config.output_format != OutputFormat::Mobi)
-            .render(image_format_area, buf);
-
-        base_button(
-            match self.state.config.margin_color {
-                None => "none",
-                Some(0) => "black",
-                Some(_) => "white",
-            },
-            self.state,
-        )
-        .label("margin color")
-        .hint("[o]")
-        .on_click(|| {
-            self.state.config.margin_color = match self.state.config.margin_color {
-                None => Some(0),      // none -> black
-                Some(0) => Some(255), // black -> white
-                Some(_) => None,      // white -> none
-            };
-        })
-        .render(margin_color_area, buf);
-
-        // Create a horizontal layout for the three adjustable settings
-        let [quality_area, brightness_area, contrast_area] =
-            Layout::horizontal([Constraint::Ratio(1, 3); 3])
-                .flex(Flex::SpaceBetween)
-                .spacing(2)
-                .areas(buttons_area);
-
-        // Quality/Compression adjuster based on image format
-        let (quality_label, quality_value) = match self.state.config.image_format {
-            ImageFormat::Jpeg { quality } => ("quality", format!("{:3}", quality)),
-            ImageFormat::Png { compression } => {
-                let comp_text = match compression {
-                    PngCompression::Fast => "Fast",
-                    PngCompression::Default => "Default",
-                    PngCompression::Best => "Best",
-                };
-                ("compression", comp_text.to_string())
-            }
-            ImageFormat::WebP { quality } => ("quality", format!("{:3}", quality)),
-        };
-
-        self.render_adjustable_setting(
-            quality_label,
-            &quality_value,
-            "[u]",
-            quality_area,
-            buf,
-            self.state.selected_field == Some(SelectedField::Quality),
-            |state| {
-                state.selected_field = Some(SelectedField::Quality);
-            },
-            |state, increase| {
-                if let Some(SelectedField::Quality) = state.selected_field {
-                    state.config.image_format.adjust_quality(increase, false);
-                }
-            },
-        );
-
-        self.render_adjustable_setting(
-            "gamma",
-            &format!("{:3.2}", self.state.config.gamma),
-            "[g]",
-            contrast_area,
-            buf,
-            self.state.selected_field == Some(SelectedField::Gamma),
-            |state| {
-                state.selected_field = Some(SelectedField::Gamma);
-            },
-            |state, increase| {
-                if let Some(SelectedField::Gamma) = state.selected_field {
-                    state.adjust_setting(SelectedField::Gamma, increase, false);
-                }
-            },
-        );
-
-        self.render_adjustable_setting(
-            "brightness",
-            &format!("{:4}", self.state.config.brightness),
-            "[b]",
-            brightness_area,
-            buf,
-            self.state.selected_field == Some(SelectedField::Brightness),
-            |state| {
-                state.selected_field = Some(SelectedField::Brightness);
-            },
-            |state, increase| {
-                if let Some(SelectedField::Brightness) = state.selected_field {
-                    state.adjust_setting(SelectedField::Brightness, increase, false);
-                }
-            },
-        );
-
-        self.render_device_selector_button(device_selector_area, buf);
-
-        let [process_button_area] = Layout::default()
-            .direction(Direction::Vertical)
-            .flex(Flex::End)
-            .constraints([Constraint::Length(4)])
-            .areas(process_button_area);
-
-        base_button("start ⏵", self.state)
-            .hint("[enter]")
-            .on_click(|| {
-                self.state.send_start_processing();
-            })
-            .variant(ButtonVariant::Secondary)
-            .render(process_button_area, buf);
-    }
-}
-
-struct PreviewWidget<'a> {
-    state: &'a mut ConfigState,
-}
-
-impl<'a> PreviewWidget<'a> {
-    fn new(state: &'a mut ConfigState) -> Self {
-        Self { state }
-    }
-}
-
-impl<'a> Widget for PreviewWidget<'a> {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        let block = themed_block(Some("preview"), &self.state.theme);
-
-        let inner = block.inner(area);
-        block.render(area, buf);
-
-        // Split the area to have buttons at the bottom
-        let [preview_area, buttons_area] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(0), Constraint::Length(8)])
-            .areas(inner);
-
-        let config_changed = self
-            .state
-            .preview_state
-            .loaded_image
-            .as_ref()
-            .map(|loaded| loaded.config != self.state.config)
-            .unwrap_or(true);
-
-        let file_changed = self
-            .state
-            .file_list_state
-            .selected()
-            .and_then(|idx| self.state.files.get(idx))
-            .and_then(|(selected_file, _)| {
-                self.state
-                    .preview_state
-                    .loaded_image
-                    .as_ref()
-                    .map(|loaded| loaded.archive_path != selected_file.archive_path)
-            })
-            .unwrap_or(true);
-
-        let modal_open = self.state.is_modal_open();
-
-        // Split buttons area: 1 button on top, 3 buttons below
-        let [top_button_area, bottom_buttons_area] = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(4), // Load preview button
-                Constraint::Length(3), // Navigation buttons
-            ])
-            .spacing(1)
-            .flex(Flex::End)
-            .areas(buttons_area);
-
-        // Load preview button (full width)
-        base_button("load preview", self.state)
-            .hint("[p]")
-            .on_click(|| {
-                self.state.load_preview();
-            })
-            .enabled((config_changed || file_changed) && !modal_open)
-            .render(top_button_area, buf);
-
-        // Split bottom area into 3 buttons
-        let [prev_button_area, random_button_area, next_button_area] = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([
-                Constraint::Percentage(33),
-                Constraint::Percentage(34),
-                Constraint::Percentage(33),
-            ])
-            .spacing(1)
-            .areas(bottom_buttons_area);
-
-        base_button("◀ prev", self.state)
-            .on_click(|| {
-                self.state.previous_preview_page();
-            })
-            .render(prev_button_area, buf);
-
-        base_button("random", self.state)
-            .on_click(|| {
-                self.state.request_random_preview_for_current();
-            })
-            .render(random_button_area, buf);
-
-        base_button("next ▶", self.state)
-            .on_click(|| {
-                self.state.next_preview_page();
-            })
-            .render(next_button_area, buf);
-
-        if let Some(loaded_image) = &self.state.preview_state.loaded_image {
-            let image = StatefulImage::new().resize(Resize::Scale(Some(FilterType::Lanczos3)));
-
-            let [title_area, image_area] =
-                Layout::vertical([Constraint::Length(2), Constraint::Min(0)]).areas(preview_area);
-
-            let file_name = loaded_image
-                .archive_path
-                .file_stem()
-                .unwrap()
-                .to_string_lossy();
-
-            let page_info = format!(
-                "page {} of {}",
-                loaded_image.page_idx + 1,
-                loaded_image.total_pages
-            );
-
-            let text = vec![
-                Line::from(file_name),
-                Line::from(page_info).style(Style::default().fg(self.state.theme.border)),
-            ];
-
-            Paragraph::new(text)
-                .style(Style::default().fg(self.state.theme.content))
-                .alignment(Alignment::Center)
-                .render(title_area, buf);
-
-            let image_area = calculate_centered_image_area(
-                image_area,
-                loaded_image,
-                self.state.preview_state.picker.font_size(),
-            );
-
-            match &mut self.state.preview_state.protocol_state {
-                PreviewProtocolState::None => {
-                    render_image_placeholder(image_area, buf, &self.state.theme);
-                }
-                PreviewProtocolState::PendingResize { thread_protocol } => {
-                    if let Some(rect) =
-                        thread_protocol.needs_resize(&Resize::Scale(None), image_area)
-                    {
-                        thread_protocol.resize_encode(&Resize::Scale(None), rect);
-                    }
-                    render_image_placeholder(image_area, buf, &self.state.theme);
-                }
-                PreviewProtocolState::Ready { thread_protocol } => {
-                    StatefulWidget::render(image, image_area, buf, thread_protocol);
-                }
-            }
-        }
-    }
-}
-
-fn preview_worker(
-    rx: mpsc::Receiver<PreviewRequest>,
-    resize_rx: mpsc::Receiver<ResizeRequest>,
-    tx: mpsc::Sender<crate::Event>,
-) {
-    // Handle both preview requests and resize requests
-    loop {
-        if let Some(request) = get_latest(&rx) {
-            match request {
-                PreviewRequest::LoadFile {
-                    archive_path: path,
-                    config,
-                    page_idx,
-                    file_idx,
-                } => {
-                    let result = load_and_process_preview(&path, &config, page_idx);
-
-                    match result {
-                        Ok((image, idx, total_pages)) => {
-                            let _ = tx.send(crate::Event::Config(ConfigEvent::ImageLoaded {
-                                file_idx,
-                                page_idx: idx,
-                                total_pages,
-                                archive_path: path,
-                                image,
-                                config,
-                            }));
-                        }
-                        Err(e) => {
-                            let _ =
-                                tx.send(crate::Event::Config(ConfigEvent::Error(e.to_string())));
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(resize_request) = get_latest(&resize_rx) {
-            match resize_request.resize_encode() {
-                Ok(response) => {
-                    let _ = tx.send(crate::Event::Config(ConfigEvent::ResizeComplete(response)));
-                }
-                Err(e) => {
-                    log::warn!("preview_worker: Resize error: {:?}", e);
-                }
-            }
-        }
-
-        thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
-
-// - default enabled = !modal_open
-// - default mouse_event = last_mouse_click
-fn base_button<'input, 'state>(
-    text: impl Into<ratatui::text::Text<'input>>,
-    config: &'state ConfigState,
-) -> Button<'input> {
-    Button::new(text, config.theme)
-        .enabled(!config.is_modal_open())
-        .mouse_event(config.last_mouse_click)
-}
-
-fn load_and_process_preview(
+fn load_preview(
     path: &PathBuf,
     config: &ComicConfig,
-    page_index: Option<usize>,
+    page: Option<usize>,
 ) -> anyhow::Result<(DynamicImage, usize, usize)> {
-    let mut archive_files: Vec<_> = comic_archive::unarchive_comic_iter(path)?
-        .filter_map(|r| r.ok())
+    let mut images: Vec<_> = comic_archive::unarchive_comic_iter(path)?
+        .filter_map(Result::ok)
         .collect();
-
-    // Sort by filename to ensure consistent ordering
-    archive_files.sort_by(|a, b| a.file_stem().cmp(b.file_stem()));
-
-    if archive_files.is_empty() {
-        return Err(anyhow::anyhow!("No images in archive"));
-    }
-
-    let total_pages = archive_files.len();
-
-    let idx = match page_index {
-        None => {
+    images.sort_by(|a, b| a.file_stem().cmp(b.file_stem()));
+    anyhow::ensure!(!images.is_empty(), "no images in archive");
+    let total = images.len();
+    let index = page.map_or_else(
+        || {
             use rand::Rng;
-            rand::rng().random_range(0..archive_files.len())
-        }
-        Some(idx) => idx.clamp(0, archive_files.len() - 1),
-    };
-
-    let archive_file = archive_files.into_iter().nth(idx).unwrap();
-
-    let img = imageproc::image::load_from_memory(&archive_file.data)?;
-
-    let processed_images = crate::image_processor::process_image(img, config);
-
-    let first_image = processed_images
+            rand::rng().random_range(0..total)
+        },
+        |index| index.min(total - 1),
+    );
+    let image = imageproc::image::load_from_memory(&images.swap_remove(index).data)?;
+    let processed = crate::image_processor::process_image(image, config)
         .into_iter()
         .next()
-        .ok_or_else(|| anyhow::anyhow!("No processed images"))?;
-
-    let mut compressed_buffer = Vec::new();
+        .ok_or_else(|| anyhow::anyhow!("no processed images"))?;
+    let mut compressed = Vec::new();
     let quality = match config.image_format {
         ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => quality,
-        _ => 85, // Default quality for preview
+        _ => 85,
     };
-    crate::image_processor::compress_to_jpeg(&first_image, &mut compressed_buffer, quality)?;
-
-    let compressed_img = imageproc::image::load_from_memory(&compressed_buffer)?;
-
-    Ok((compressed_img, idx, total_pages))
+    crate::image_processor::compress_to_jpeg(&processed, &mut compressed, quality)?;
+    Ok((
+        imageproc::image::load_from_memory(&compressed)?,
+        index,
+        total,
+    ))
 }
 
-fn get_latest<T>(rx: &mpsc::Receiver<T>) -> Option<T> {
-    let mut latest = None;
-    while let Ok(event) = rx.try_recv() {
-        latest = Some(event);
-    }
-    latest
-}
-
-fn calculate_centered_image_area(
-    area: Rect,
-    img: &LoadedPreviewImage,
-    font_size: (u16, u16),
-) -> Rect {
-    // Get terminal cell dimensions from picker (pixels per cell)
-    let cell_width_px = font_size.0 as f32;
-    let cell_height_px = font_size.1 as f32;
-
-    // Calculate image aspect ratio
-    let img_aspect = img.width as f32 / img.height as f32;
-    let area_aspect = (area.width as f32 * cell_width_px) / (area.height as f32 * cell_height_px);
-
-    let (target_width_cells, target_height_cells) = if img_aspect > area_aspect {
-        // Image is wider - constrain by width
-        let width_cells = area.width;
-        let height_cells =
-            ((width_cells as f32 * cell_width_px) / img_aspect / cell_height_px) as u16;
-        (width_cells, height_cells.min(area.height))
-    } else {
-        // Image is taller - constrain by height
-        let height_cells = area.height;
-        let width_cells =
-            ((height_cells as f32 * cell_height_px) * img_aspect / cell_width_px) as u16;
-        (width_cells.min(area.width), height_cells)
-    };
-
-    // Center the calculated dimensions
-    let [centered_area] = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(target_height_cells)])
-        .flex(Flex::Center)
-        .areas(area);
-
-    let [final_area] = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(target_width_cells)])
-        .flex(Flex::Center)
-        .areas(centered_area);
-
-    final_area
-}
-
-fn render_image_placeholder(area: Rect, buf: &mut Buffer, theme: &Theme) {
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            if let Some(cell) = buf.cell_mut(Position::new(x, y)) {
-                cell.set_style(Style::default().bg(theme.muted));
-                cell.set_symbol(" ");
-            }
-        }
-    }
-
-    let loading_text = "loading...";
-    let text_width = loading_text.len() as u16;
-    let text_x = area.left() + (area.width.saturating_sub(text_width)) / 2;
-    let text_y = area.top() + area.height / 2;
-
-    Paragraph::new(loading_text)
-        .style(Style::default().fg(theme.content))
-        .render(Rect::new(text_x, text_y, text_width, 1), buf);
+#[test]
+fn stale_previews_cannot_replace_the_latest_request() {
+    let (tx, _rx) = mpsc::channel();
+    let mut state = ConfigState::new(Vec::new(), tx);
+    let mut context = TuiContext::default();
+    state.preview.generation = 2;
+    state.preview.loading = true;
+    state.handle_preview(
+        PreviewEvent {
+            generation: 1,
+            result: Err("old error".into()),
+        },
+        &mut context,
+    );
+    assert!(state.preview.loading);
+    assert!(state.preview.error.is_none());
+    state.handle_preview(
+        PreviewEvent {
+            generation: 2,
+            result: Ok(PreviewData {
+                file: 0,
+                page: 3,
+                total_pages: 10,
+                config: ComicConfig::default(),
+                image: ImageData::new(ImagePixels::Static(&[0, 0, 0]), PixelFormat::Rgb8, 1, 1),
+            }),
+        },
+        &mut context,
+    );
+    assert!(!state.preview.loading);
+    assert_eq!(state.preview.loaded.as_ref().unwrap().page, 3);
+    state.handle_preview(
+        PreviewEvent {
+            generation: 1,
+            result: Err("late error".into()),
+        },
+        &mut context,
+    );
+    assert!(state.preview.error.is_none());
+    assert_eq!(state.preview.loaded.as_ref().unwrap().page, 3);
 }
