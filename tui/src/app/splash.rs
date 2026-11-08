@@ -21,9 +21,8 @@ pub struct SplashScreen {
 
 impl SplashScreen {
     pub fn new() -> anyhow::Result<Self> {
-        let image =
-            image::load_from_memory(include_bytes!(concat!(env!("OUT_DIR"), "/splash.jpg")))?
-                .to_luma8();
+        let image = image::load_from_memory(include_bytes!("../../assets/splash-processed.png"))?
+            .to_luma8();
         Ok(Self {
             image: Rc::new(image),
             start: Instant::now(),

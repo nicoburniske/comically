@@ -9,9 +9,6 @@ license.workspace = true
 readme.workspace = true
 repository.workspace = true
 
-[build-dependencies]
-imageproc.workspace = true
-
 [dependencies]
 comically-core = { path = "../core", version = "0.1.5" }
 anyhow.workspace = true

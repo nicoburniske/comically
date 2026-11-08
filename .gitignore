@@ -21,3 +21,4 @@ target/
 *.webp
 
 !tui/assets/splash.jpg
+!tui/assets/splash-processed.png
