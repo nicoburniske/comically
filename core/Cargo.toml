@@ -1,0 +1,23 @@
+[package]
+name = "comically-core"
+authors.workspace = true
+version.workspace = true
+edition.workspace = true
+description = "comic processing and ebook generation"
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+imageproc.workspace = true
+log.workspace = true
+rayon.workspace = true
+tempfile.workspace = true
+zip.workspace = true
+uuid = { version = "1.8", features = ["v4"] }
+walkdir = "2.4"
+unrar = "0.5.8"
+serde = { version = "1.0", features = ["derive"] }
+webp = "0.3"

@@ -4,7 +4,7 @@ mod progress;
 mod splash;
 mod utils;
 
-use crate::{pipeline::process_files, Event};
+use crate::settings;
 use blit::{Id, Input, Key};
 use blit_tui::{
     color::Color,
@@ -13,13 +13,18 @@ use blit_tui::{
     widget::Text,
     Ui,
 };
-pub use config::PreviewEvent;
-use config::{ConfigState, MangaFile};
+use comically_core::{process_files, ProgressEvent};
+use config::{ConfigState, MangaFile, PreviewEvent};
 use error::ErrorInfo;
 use progress::ProgressState;
 use splash::SplashScreen;
 use std::{path::PathBuf, sync::mpsc, time::Duration};
 use utils::panel;
+
+pub enum Event {
+    Progress(ProgressEvent),
+    Preview(PreviewEvent),
+}
 
 pub fn run(input_dir: Option<PathBuf>, output_dir: Option<PathBuf>) -> anyhow::Result<()> {
     let input_dir =
@@ -205,11 +210,15 @@ impl App {
                     .map(|(file, _)| file.archive_path.clone())
                     .collect();
                 let config = state.config.clone();
-                let _ = config.save();
+                let _ = settings::save(&config);
                 self.state = AppState::Processing(ProgressState::new(config.output_format));
                 let output = self.output_dir.clone();
                 let tx = self.tx.clone();
-                rayon::spawn(move || process_files(files, config, output, tx));
+                rayon::spawn(move || {
+                    process_files(files, config, output, |event| {
+                        let _ = tx.send(Event::Progress(event));
+                    });
+                });
                 root.request_frame();
             }
         }

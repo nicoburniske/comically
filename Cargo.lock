@@ -402,17 +402,30 @@ dependencies = [
  "blit",
  "blit-tui",
  "clap",
+ "comically-core",
  "imageproc",
  "log",
  "rand 0.9.1",
  "rayon",
- "serde",
  "serde_json",
  "tempfile",
  "tracing",
  "tracing-error",
  "tracing-log",
  "tracing-subscriber",
+ "zip",
+]
+
+[[package]]
+name = "comically-core"
+version = "0.1.5"
+dependencies = [
+ "anyhow",
+ "imageproc",
+ "log",
+ "rayon",
+ "serde",
+ "tempfile",
  "unrar",
  "uuid",
  "walkdir",

@@ -1,6 +1,6 @@
 MOBI comic writer
 
-The format structures in src/mobi_converter.rs and src/mobi_converter/
+The format structures in core/src/mobi_converter.rs and core/src/mobi_converter/
 are adapted from Kindling 0.46.2 by Francisco Riordan
 https://github.com/ciscoriordan/kindling
 commit 7774dbae758435d6ed94a4cd4a50e3f33ab61aa7

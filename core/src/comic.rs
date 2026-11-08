@@ -1,12 +1,8 @@
 use std::{
     borrow::Cow,
-    fs,
     path::PathBuf,
-    sync::mpsc,
     time::{Duration, Instant},
 };
-
-use crate::Event;
 
 #[derive(Debug, Clone, Copy)]
 pub enum ComicStage {
@@ -175,32 +171,6 @@ impl Default for ComicConfig {
 }
 
 impl ComicConfig {
-    pub fn load() -> Option<Self> {
-        let config_path = Self::config_path()?;
-
-        fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|contents| serde_json::from_str(&contents).ok())
-    }
-
-    pub fn save(&self) -> Option<()> {
-        let config_path = Self::config_path()?;
-
-        // Create config directory if it doesn't exist
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent).ok()?;
-        }
-
-        serde_json::to_string_pretty(self)
-            .ok()
-            .and_then(|json| fs::write(&config_path, json).ok())
-    }
-
-    fn config_path() -> Option<PathBuf> {
-        let home = std::env::home_dir()?;
-        Some(home.join(".config").join("comically").join("config.json"))
-    }
-
     pub fn device_dimensions(&self) -> (u32, u32) {
         self.device.dimensions
     }
@@ -212,9 +182,9 @@ pub struct ProcessedImage {
     pub dimensions: (u32, u32),
 }
 
-pub struct Comic {
+pub struct Comic<'a> {
     pub id: usize,
-    pub tx: mpsc::Sender<Event>,
+    pub progress: &'a (dyn Fn(ProgressEvent) + Sync),
     pub temp_dir: tempfile::TempDir,
     pub processed_dir: PathBuf,
     pub processed_files: Vec<ProcessedImage>,
@@ -224,11 +194,10 @@ pub struct Comic {
     pub config: ComicConfig,
 }
 
-impl std::fmt::Debug for Comic {
+impl std::fmt::Debug for Comic<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Comic")
             .field("id", &self.id)
-            .field("tx", &self.tx)
             .field("temp_dir", &self.temp_dir)
             .field("processed_dir", &self.processed_dir)
             .field("processed_files", &self.processed_files.len())
@@ -240,26 +209,26 @@ impl std::fmt::Debug for Comic {
     }
 }
 
-impl Drop for Comic {
+impl Drop for Comic<'_> {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.temp_dir);
     }
 }
 
-impl Comic {
+impl<'a> Comic<'a> {
     pub fn new(
         id: usize,
         file: PathBuf,
         output_dir: PathBuf,
         title: String,
         config: ComicConfig,
-        tx: mpsc::Sender<Event>,
+        progress: &'a (dyn Fn(ProgressEvent) + Sync),
     ) -> anyhow::Result<Self> {
         let temp_dir = tempfile::tempdir()?;
 
         let comic = Comic {
             id,
-            tx,
+            progress,
             processed_dir: temp_dir.path().join("Processed"),
             temp_dir,
             processed_files: Vec::new(),
@@ -316,7 +285,7 @@ impl Comic {
 
     pub fn update_status(&self, stage: ComicStage, progress: f64) -> Instant {
         let start = Instant::now();
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::Progress {
                 stage,
@@ -328,21 +297,21 @@ impl Comic {
     }
 
     pub fn stage_completed(&self, stage: ComicStage, duration: Duration) {
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::StageCompleted { stage, duration },
         });
     }
 
     pub fn success(&self) {
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::Success,
         });
     }
 
     pub fn failed(&self, error: anyhow::Error) {
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::Failed { error },
         });
@@ -350,7 +319,7 @@ impl Comic {
 
     pub fn image_processing_start(&self, total_images: usize) -> Instant {
         let start = Instant::now();
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::ImageProcessingStart {
                 total_images,
@@ -361,25 +330,20 @@ impl Comic {
     }
 
     pub fn image_processing_complete(&self, duration: Duration) {
-        self.notify(ProgressEvent::ComicUpdate {
+        (self.progress)(ProgressEvent::ComicUpdate {
             id: self.id,
             status: ComicStatus::ImageProcessingComplete { duration },
         });
-    }
-
-    fn notify(&self, event: ProgressEvent) {
-        let _ = self.tx.send(Event::Progress(event));
     }
 }
 
 #[test]
 fn output_path_with_dots() {
-    use std::sync::mpsc;
     use tempfile::TempDir;
 
     let temp_dir = TempDir::new().unwrap();
     let output_dir = temp_dir.path().join("output");
-    let (tx, _rx) = mpsc::channel();
+    let progress = |_| {};
 
     let mut config = ComicConfig::default();
     config.output_format = OutputFormat::Cbz;
@@ -390,7 +354,7 @@ fn output_path_with_dots() {
         output_dir.clone(),
         "Dr. STONE v01 (2018) (Digital) (1r0n)".to_string(),
         config,
-        tx,
+        &progress,
     )
     .unwrap();
 

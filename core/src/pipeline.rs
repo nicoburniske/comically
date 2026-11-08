@@ -1,17 +1,18 @@
 use crate::{
     cbz_builder,
     comic::{Comic, ComicConfig, ComicStage, ComicStatus, OutputFormat, ProgressEvent},
-    comic_archive, epub_builder, image_processor, mobi_converter, Event,
+    comic_archive, epub_builder, image_processor, mobi_converter,
 };
 use anyhow::Context;
 use rayon::iter::{ParallelBridge, ParallelIterator};
-use std::{path::PathBuf, sync::mpsc};
+use std::path::PathBuf;
 
+/// processes archives in parallel and reports progress from worker threads
 pub fn process_files(
     files: Vec<PathBuf>,
     config: ComicConfig,
     output_dir: PathBuf,
-    event_tx: mpsc::Sender<Event>,
+    progress: impl Fn(ProgressEvent) + Sync,
 ) {
     log::info!("processing with config: {:?}", config);
     log::info!("processing {} files", files.len());
@@ -26,12 +27,10 @@ pub fn process_files(
                 .to_string_lossy()
                 .to_string();
 
-            event_tx
-                .send(Event::Progress(ProgressEvent::RegisterComic {
-                    id,
-                    file_name: title.clone(),
-                }))
-                .unwrap();
+            progress(ProgressEvent::RegisterComic {
+                id,
+                file_name: title.clone(),
+            });
 
             match Comic::new(
                 id,
@@ -39,16 +38,14 @@ pub fn process_files(
                 output_dir.clone(),
                 title,
                 config.clone(),
-                event_tx.clone(),
+                &progress,
             ) {
                 Ok(comic) => Some(comic),
                 Err(e) => {
-                    event_tx
-                        .send(Event::Progress(ProgressEvent::ComicUpdate {
-                            id,
-                            status: ComicStatus::Failed { error: e },
-                        }))
-                        .unwrap();
+                    progress(ProgressEvent::ComicUpdate {
+                        id,
+                        status: ComicStatus::Failed { error: e },
+                    });
                     None
                 }
             }
@@ -68,7 +65,7 @@ pub fn process_files(
                     config.clone(),
                     comic.processed_dir(),
                     comic.id,
-                    &comic.tx,
+                    comic.progress,
                 )?;
                 comic.image_processing_complete(start.elapsed());
                 Ok(images)
@@ -99,7 +96,5 @@ pub fn process_files(
         })
         .for_each(|_| {});
 
-    event_tx
-        .send(Event::Progress(ProgressEvent::ProcessingComplete))
-        .unwrap();
+    progress(ProgressEvent::ProcessingComplete);
 }

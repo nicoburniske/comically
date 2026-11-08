@@ -6,6 +6,7 @@ mod text;
 use anyhow::{ensure, Context, Result};
 use imageproc::image::{self, codecs::jpeg::JpegEncoder, DynamicImage};
 use index::{Index, Strings};
+use rayon::prelude::*;
 use std::{
     fs::{self, File},
     io::{self, BufWriter, Read, Write},
@@ -102,36 +103,40 @@ pub fn create_mobi(comic: &Comic) -> Result<()> {
     let mut hd_width = 0;
     let mut hd_height = 0;
     let mut hd_references = String::new();
-    for (i, page) in comic.processed_files.iter().enumerate() {
-        let size = fs::metadata(&page.path)
-            .with_context(|| format!("Cannot read page {}", page.path.display()))?
-            .len();
-        ensure!(
-            image::ImageReader::open(&page.path)?
-                .with_guessed_format()?
-                .format()
-                == Some(image::ImageFormat::Jpeg),
-            "MOBI page {} is not a JPEG",
-            i + 1,
-        );
-        if size <= 128 * 1024 {
-            records.push(Record::Image {
+    let images = comic
+        .processed_files
+        .par_iter()
+        .enumerate()
+        .map(|(i, page)| -> Result<_> {
+            let size = fs::metadata(&page.path)
+                .with_context(|| format!("Cannot read page {}", page.path.display()))?
+                .len();
+            ensure!(
+                image::ImageReader::open(&page.path)?
+                    .with_guessed_format()?
+                    .format()
+                    == Some(image::ImageFormat::Jpeg),
+                "MOBI page {} is not a JPEG",
+                i + 1,
+            );
+            let original = Record::Image {
                 path: page.path.clone(),
                 size,
-                hd: false,
-            });
-        } else {
-            let image = image::open(&page.path)?.into_rgb8();
-            let reduced = bounded_jpeg(DynamicImage::ImageRgb8(image), quality)?;
-            records.push(Record::Bytes(reduced));
-            hd_images.push((
-                i,
-                Record::Image {
-                    path: page.path.clone(),
-                    size,
-                    hd: true,
-                },
-            ));
+                hd: size > 128 * 1024,
+            };
+            if size <= 128 * 1024 {
+                Ok((original, None))
+            } else {
+                let reduced = bounded_jpeg(image::open(&page.path)?, quality)?;
+                Ok((Record::Bytes(reduced), Some(original)))
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (i, (image, original)) in images.into_iter().enumerate() {
+        records.push(image);
+        if let Some(original) = original {
+            hd_images.push((i, original));
+            let page = &comic.processed_files[i];
             hd_width = hd_width.max(page.dimensions.0);
             hd_height = hd_height.max(page.dimensions.1);
             hd_references.push_str(&format!(
@@ -140,13 +145,8 @@ pub fn create_mobi(comic: &Comic) -> Result<()> {
             ));
         }
     }
-    let cover = image::open(&comic.processed_files[0].path)?
-        .thumbnail(330, 470)
-        .into_rgb8();
-    records.push(Record::Bytes(bounded_jpeg(
-        DynamicImage::ImageRgb8(cover),
-        80,
-    )?));
+    let cover = image::open(&comic.processed_files[0].path)?.thumbnail(330, 470);
+    records.push(Record::Bytes(bounded_jpeg(cover, 80)?));
     let hd_count = hd_images.len() as u32;
     let legacy_flis = records.len() as u32;
     records.push(Record::Bytes(flis()));

@@ -1,19 +1,11 @@
-mod cbz_builder;
-mod comic;
-mod comic_archive;
-mod epub_builder;
-mod image_processor;
-mod mobi_converter;
-mod pipeline;
-mod tui;
+mod app;
+mod settings;
 
 use anyhow::Context;
 use clap::Parser;
 
 use std::path::PathBuf;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
-
-use crate::comic::ProgressEvent;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -46,8 +38,9 @@ fn main() -> anyhow::Result<()> {
         // Set log level to debug when --debug is used
         std::env::set_var(
             "RUST_LOG",
-            std::env::var("RUST_LOG")
-                .unwrap_or_else(|_| format!("{}=debug", env!("CARGO_CRATE_NAME"))),
+            std::env::var("RUST_LOG").unwrap_or_else(|_| {
+                format!("{}=debug,comically_core=debug", env!("CARGO_CRATE_NAME"))
+            }),
         );
 
         let file_subscriber = tracing_subscriber::fmt::layer()
@@ -71,10 +64,5 @@ fn main() -> anyhow::Result<()> {
             .init();
     }
 
-    tui::run(args.directory, args.output)
-}
-
-pub enum Event {
-    Progress(ProgressEvent),
-    Preview(tui::PreviewEvent),
+    app::run(args.directory, args.output)
 }

@@ -60,6 +60,15 @@ see https://www.rust-lang.org/tools/install
 cargo install --locked comically
 ```
 
+from a checkout:
+
+```bash
+cargo run -p comically
+cargo test --workspace
+```
+
+`core/` contains the `comically-core` processing library and `tui/` contains the `comically` terminal app.
+
 ## usage
 
 ```bash
@@ -83,6 +92,6 @@ defaults to current directory if no path provided. output defaults to `{director
 
 ## acknowledgements
 
-the native kindle writer adapts the comic format structures from [kindling](https://github.com/ciscoriordan/kindling). see [third party notices](THIRD_PARTY_NOTICES).
+the native kindle writer adapts the comic format structures from [kindling](https://github.com/ciscoriordan/kindling). see [third party notices](core/THIRD_PARTY_NOTICES).
 
 *inspired by the excellent work of [Kindle Comic Converter](https://github.com/ciromattia/kcc)*

@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::comic::DevicePreset;
+use comically_core::DevicePreset;
 
 pub const DEVICE_PRESETS: &[DevicePreset] = &[
     DevicePreset {

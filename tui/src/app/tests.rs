@@ -4,7 +4,7 @@ use blit::{Frame, FrameInfo, Input, Key, KeyInput, Modifiers, MouseButton, Physi
 use blit_tui::{RendererConfig, TuiContext, TuiRenderer};
 
 use super::*;
-use crate::comic::ComicConfig;
+use comically_core::ComicConfig;
 
 struct Harness {
     app: App,
@@ -147,7 +147,7 @@ fn clicks_activate_once_and_modals_block_background_controls() {
 
 #[test]
 fn dropdowns_cancel_without_changes_and_keep_mobi_images_as_jpeg() {
-    use crate::comic::{ImageFormat, OutputFormat};
+    use comically_core::{ImageFormat, OutputFormat};
 
     let mut ui = Harness::new();
     ui.step(Input::Text('f'));
@@ -245,7 +245,7 @@ fn screens_render_at_small_sizes_and_files_scroll_to_keyboard_selection() {
 
 #[test]
 fn preview_worker_and_conversion_use_the_same_blit_event_loop() {
-    use crate::comic::{OutputFormat, SplitStrategy};
+    use comically_core::{DevicePreset, OutputFormat, SplitStrategy};
     use std::{fs::File, io::Write};
 
     let directory = tempfile::tempdir().unwrap();
@@ -272,7 +272,7 @@ fn preview_worker_and_conversion_use_the_same_blit_event_loop() {
         true,
     )];
     ui.config().config = ComicConfig {
-        device: crate::comic::DevicePreset {
+        device: DevicePreset {
             name: "test".into(),
             dimensions: (40, 60),
         },
@@ -309,7 +309,9 @@ fn preview_worker_and_conversion_use_the_same_blit_event_loop() {
             vec![input.clone()],
             config.clone(),
             output.clone(),
-            ui.app.tx.clone(),
+            |event| {
+                let _ = ui.app.tx.send(Event::Progress(event));
+            },
         );
         ui.step(Input::None);
         ui.step(Input::None);

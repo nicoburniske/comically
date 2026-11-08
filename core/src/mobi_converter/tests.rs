@@ -4,14 +4,14 @@ use crate::comic::{ComicConfig, ProcessedImage};
 #[test]
 fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let (tx, _) = std::sync::mpsc::channel();
+    let progress = |_| {};
     let mut comic = Comic::new(
         0,
         directory.path().join("日本語.cbz"),
         directory.path().into(),
         "日本語".into(),
         ComicConfig::default(),
-        tx,
+        &progress,
     )?;
     let page = comic.processed_dir().join("page.jpg");
     image::RgbImage::new(16, 24).save(&page)?;
@@ -24,11 +24,11 @@ fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
     ];
     let hd = comic.processed_dir().join("hd.jpg");
     let mut seed = 1u32;
-    let noise = image::RgbImage::from_fn(640, 960, |_, _| {
+    let noise = image::GrayImage::from_fn(640, 960, |_, _| {
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
-        image::Rgb([seed as u8, (seed >> 8) as u8, (seed >> 16) as u8])
+        image::Luma([seed as u8])
     });
     let mut original = Vec::new();
     JpegEncoder::new_with_quality(&mut original, 100).encode_image(&noise)?;
@@ -115,6 +115,10 @@ fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
         assert!(record.starts_with(b"\xff\xd8"));
         assert!(record.len() <= 128 * 1024);
     }
+    assert_eq!(
+        image::load_from_memory(records[first_image + 4000])?.color(),
+        image::ColorType::L8
+    );
     let cres = records.iter().find(|r| r.starts_with(b"CRES")).unwrap();
     assert_eq!(&cres[12..], original);
     assert_eq!(records.iter().filter(|r| r.starts_with(b"CRES")).count(), 1);

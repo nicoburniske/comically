@@ -1,5 +1,4 @@
 use super::utils::panel;
-use crate::comic::{ComicStage, ComicStatus, OutputFormat, ProgressEvent};
 use blit::{Animation, AnimationOptions, Key};
 use blit_tui::{
     atom::Gauge,
@@ -9,6 +8,7 @@ use blit_tui::{
     widget::{Block, ScrollState, Text, UniformList},
     BoundsClip, Ui,
 };
+use comically_core::{ComicStage, ComicStatus, OutputFormat, ProgressEvent};
 use std::time::{Duration, Instant};
 
 pub struct ProgressState {

@@ -2,10 +2,8 @@ mod device_selector;
 mod help;
 
 use super::utils::{adjuster, button, control, panel};
-use crate::{
-    comic::{ComicConfig, ImageFormat, OutputFormat, PngCompression, SplitStrategy},
-    comic_archive, Event,
-};
+use super::Event;
+use crate::settings;
 use blit::{Animation, AnimationOptions, Id, Key};
 use blit_tui::{
     atom::{Image, Tint},
@@ -16,6 +14,10 @@ use blit_tui::{
     text::{TextAttributes, TextOptions, TextWrap},
     widget::{Block, ScrollArea, ScrollState, Text, UniformList},
     BoundsClip, TuiContext, Ui,
+};
+use comically_core::{
+    comic_archive, image_processor, ComicConfig, ImageFormat, OutputFormat, PngCompression,
+    SplitStrategy,
 };
 use device_selector::DEVICE_PRESETS;
 use help::KEYBINDINGS;
@@ -153,7 +155,7 @@ impl ConfigState {
         let mut state = Self {
             files: files.into_iter().map(|file| (file, true)).collect(),
             selected: 0,
-            config: ComicConfig::load().unwrap_or_default(),
+            config: settings::load().unwrap_or_default(),
             preview: PreviewState::default(),
             selected_field: None,
             modal: None,
@@ -895,7 +897,7 @@ fn load_preview(
         |index| index.min(total - 1),
     );
     let image = imageproc::image::load_from_memory(&images.swap_remove(index).data)?;
-    let processed = crate::image_processor::process_image(image, config)
+    let processed = image_processor::process_image(image, config)
         .into_iter()
         .next()
         .ok_or_else(|| anyhow::anyhow!("no processed images"))?;
@@ -904,7 +906,7 @@ fn load_preview(
         ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => quality,
         _ => 85,
     };
-    crate::image_processor::compress_to_jpeg(&processed, &mut compressed, quality)?;
+    image_processor::compress_to_jpeg(&processed, &mut compressed, quality)?;
     Ok((
         imageproc::image::load_from_memory(&compressed)?,
         index,

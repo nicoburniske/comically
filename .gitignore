@@ -19,3 +19,5 @@ target/
 *.tiff
 *.jpeg
 *.webp
+
+!tui/assets/splash.jpg
