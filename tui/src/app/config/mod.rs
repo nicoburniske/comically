@@ -1,7 +1,7 @@
 mod device_selector;
 mod help;
 
-use super::utils::{adjuster, button, control, panel};
+use super::utils::{adjuster, button, control, panel, SelectedRow};
 use super::Event;
 use crate::settings;
 use blit::{Animation, AnimationOptions, Id, Key};
@@ -199,19 +199,19 @@ impl ConfigState {
                                     self.selected_field = None;
                                 }
                                 let (file, checked) = &self.files[index];
+                                let attributes = if index == self.selected {
+                                    ui.insert(SelectedRow);
+                                    TextAttributes::INVERSE
+                                } else {
+                                    TextAttributes::NONE
+                                };
                                 ui.insert(
                                     Text::new(format_args!(
                                         "{} {}",
                                         if *checked { "[✓]" } else { "[ ]" },
                                         file.name
                                     ))
-                                    .attributes(
-                                        if index == self.selected {
-                                            TextAttributes::INVERSE
-                                        } else {
-                                            TextAttributes::NONE
-                                        },
-                                    ),
+                                    .attributes(attributes),
                                 );
                             },
                             |mut ui: Ui<'_>| {
@@ -442,7 +442,7 @@ impl ConfigState {
             let (title, count) = match modal.kind {
                 ModalKind::Help => ("help [h/esc]", KEYBINDINGS.len()),
                 ModalKind::Devices => ("select device [esc]", DEVICE_PRESETS.len()),
-                ModalKind::Setting(index) => (SETTINGS[index].0, SETTINGS[index].2.len()),
+                ModalKind::Setting(index) => ("", SETTINGS[index].2.len()),
             };
             let dropdown = matches!(modal.kind, ModalKind::Setting(_));
             let (x, y, width, height) = if let ModalKind::Setting(index) = modal.kind {
@@ -524,6 +524,7 @@ impl ConfigState {
                                 confirm = dropdown;
                             }
                             let attributes = if modal.selected == index {
+                                ui.insert(SelectedRow);
                                 TextAttributes::INVERSE
                             } else {
                                 TextAttributes::NONE

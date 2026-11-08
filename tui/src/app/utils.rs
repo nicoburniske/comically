@@ -1,11 +1,13 @@
+use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
 use blit_tui::{
     atom::{Border, BorderStyle, TitlePosition},
+    cell::{Cell, CellStyle},
     color::Color,
     interact,
     layout::{flex, Align, Sizing},
     text::{HorizontalAlign, TextAttributes, TextOptions, VerticalAlign},
     widget::{Block, Text, TextSource, Title},
-    Ui,
+    TuiContext, Ui,
 };
 
 pub fn panel(title: &str) -> Block<'_> {
@@ -87,7 +89,7 @@ pub fn adjuster(
         .layout(flex::row().align(Align::Stretch));
     let minus = row
         .child()
-        .item(flex::item().width(Sizing::fixed(4)))
+        .item(flex::item().width(Sizing::fixed(5)))
         .build(|ui: Ui<'_>| button(ui, "−", true));
     row.child().item(flex::item().width(Sizing::grow())).insert(
         Text::new(value).color(Color::CYAN).options(
@@ -98,7 +100,21 @@ pub fn adjuster(
     );
     let plus = row
         .child()
-        .item(flex::item().width(Sizing::fixed(4)))
+        .item(flex::item().width(Sizing::fixed(5)))
         .build(|ui: Ui<'_>| button(ui, "+", true));
     i8::from(plus) - i8::from(minus)
+}
+
+pub struct SelectedRow;
+
+impl Atom<TuiContext> for SelectedRow {
+    fn measure(&self, _: &mut AtomCx<'_, TuiContext>, constraints: Constraints<i32>) -> Size<i32> {
+        constraints.min
+    }
+
+    fn paint(&self, cx: &mut AtomCx<'_, TuiContext>, area: PhysicalRect) {
+        cx.context_mut()
+            .cells(area)
+            .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));
+    }
 }

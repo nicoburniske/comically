@@ -191,13 +191,10 @@ impl App {
             AppState::Error(_) => "esc/q: quit",
         };
         ui.child()
-            .item(flex::item().height(Sizing::fixed(3)))
+            .item(flex::item().height(Sizing::fixed(1)))
             .insert(
-                Text::new(footer).options(
-                    TextOptions::new()
-                        .horizontal_align(HorizontalAlign::Center)
-                        .vertical_align(VerticalAlign::Center),
-                ),
+                Text::new(footer)
+                    .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
             );
         if start {
             if let AppState::Config(state) = &self.state {
