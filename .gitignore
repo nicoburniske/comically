@@ -1,4 +1,5 @@
 target/
+.direnv/
 .DS_Store
 
 *.log
