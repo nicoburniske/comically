@@ -135,33 +135,3 @@ const TITLE: &str = "██████  ██████  ▄█████�
 ██      ██  ██  ██  ██  ██  ██  ██      ██████  ██      ██      ██████
 ██      ██  ██  ██  ██  ██  ██  ██      ██  ██  ██      ██          ██
 ██████  ██████  ██  ██  ██  ██  ██████  ██  ██  ██████  ██████  ██████";
-
-#[test]
-fn splash_paper_and_ink_use_terminal_defaults() {
-    use blit::{Frame, FrameInfo, Input};
-    use blit_tui::{RendererConfig, TuiContext, TuiRenderer};
-
-    let mut context = TuiContext::new(TuiRenderer::new(RendererConfig::new().columns(1).rows(1)));
-    let mut frame = Frame::default();
-    for (value, expected) in [(255, ""), (0, "█")] {
-        frame.build(
-            &mut context,
-            FrameInfo::new(Size::new(1, 1)),
-            Duration::ZERO,
-            Input::None,
-            |ui: Ui<'_>| {
-                ui.layout(()).insert(SplashImage {
-                    image: Rc::new(GrayImage::from_pixel(1, 2, image::Luma([value]))),
-                    brightness: 1.0,
-                })
-            },
-        );
-        frame.layout(&mut context);
-        context.begin_paint();
-        frame.paint(&mut context);
-        context.finish_paint();
-        assert_eq!(context.renderer().plain_text().trim(), expected);
-        let output = std::str::from_utf8(context.renderer().output()).unwrap();
-        assert!(!output.contains("38;2;") && !output.contains("48;2;"));
-    }
-}

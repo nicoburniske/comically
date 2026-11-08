@@ -15,8 +15,6 @@ anyhow.workspace = true
 imageproc.workspace = true
 log.workspace = true
 rayon.workspace = true
-tempfile.workspace = true
-zip.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 blit = { path = "../../blit-2/kernel" }
 blit-tui = { path = "../../blit-2/tui" }
