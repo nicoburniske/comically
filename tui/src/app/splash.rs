@@ -1,4 +1,6 @@
-use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
+use blit::{
+    AnimationOptions, Atom, AtomCx, Constraints, Easing, Id, PhysicalRect, Size, Tween, Widget,
+};
 use blit_tui::{
     atom::{Border, BorderStyle},
     cell::Cell,
@@ -6,17 +8,13 @@ use blit_tui::{
     layout::{absolute, absolute::Anchor},
     text::{HorizontalAlign, TextOptions},
     widget::{Block, Text},
-    Ui,
+    TuiContext, Ui,
 };
 use imageproc::image::{self, GrayImage};
-use std::{
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{rc::Rc, time::Duration};
 
 pub struct SplashScreen {
     image: Rc<GrayImage>,
-    start: Instant,
 }
 
 impl SplashScreen {
@@ -25,21 +23,35 @@ impl SplashScreen {
             .to_luma8();
         Ok(Self {
             image: Rc::new(image),
-            start: Instant::now(),
         })
     }
+}
 
-    pub fn is_complete(&self) -> bool {
-        self.start.elapsed() >= Duration::from_millis(2500)
-    }
+impl Widget<TuiContext> for &mut SplashScreen {
+    type Response = bool;
 
-    pub fn show(&self, ui: Ui<'_>) {
+    fn build(self, mut ui: Ui<'_>) -> bool {
+        if ui.timer(Id::new("splash end"), Duration::from_millis(2500)) {
+            return true;
+        }
+        let brightness = ui.animate(
+            Id::new("splash brightness"),
+            1.0,
+            Tween::new(Duration::from_millis(400), Easing::LINEAR),
+            AnimationOptions::new().initial(0.2),
+        );
+        let title_progress = ui.animate(
+            Id::new("splash title"),
+            1.0,
+            Tween::new(Duration::from_secs(1), Easing::LINEAR),
+            AnimationOptions::new().initial(0.0),
+        );
         let mut root = ui.layout(());
         root.insert(SplashImage {
             image: self.image.clone(),
-            brightness: (self.start.elapsed().as_secs_f32() * 2.0).clamp(0.2, 1.0),
+            brightness,
         });
-        if self.start.elapsed() >= Duration::from_secs(1) {
+        if title_progress >= 1.0 {
             let mut title = root.child().layout(
                 absolute::place(())
                     .target_anchor(Anchor::Center)
@@ -67,6 +79,7 @@ impl SplashScreen {
                         .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
                 );
         }
+        false
     }
 }
 
@@ -81,7 +94,7 @@ impl Atom<blit_tui::TuiContext> for SplashImage {
         _: &mut AtomCx<'_, blit_tui::TuiContext>,
         constraints: Constraints<i32>,
     ) -> Size<i32> {
-        constraints.constrain(Size::new(1, 1))
+        constraints.max
     }
 
     fn paint(&self, cx: &mut AtomCx<'_, blit_tui::TuiContext>, area: PhysicalRect) {

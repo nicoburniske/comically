@@ -126,22 +126,21 @@ impl App {
             ui.context_mut().quit();
             return;
         }
-        let ticking = self.splash.is_some()
-            || match &self.state {
-                AppState::Config(state) => state.preview.loading,
-                AppState::Processing(state) => !state.is_complete(),
-                AppState::Error(_) => false,
-            };
+        let ticking = match &self.state {
+            AppState::Config(state) => state.preview.loading,
+            AppState::Processing(state) => !state.is_complete(),
+            AppState::Error(_) => false,
+        };
         if ticking {
             ui.timer_loop(Id::new("updates"), Duration::from_millis(100));
         }
-        if let Some(splash) = &self.splash {
+        let mut ui = ui.layout(flex::column().align(Align::Stretch));
+        if let Some(splash) = &mut self.splash {
             if matches!(key, Some((Key::Escape, _))) {
                 ui.context_mut().quit();
                 return;
             }
-            if !splash.is_complete() && !matches!(key, Some((Key::Character(' '), _))) {
-                splash.show(ui);
+            if !matches!(key, Some((Key::Character(' '), _))) && !ui.child().build(splash) {
                 return;
             }
             self.splash = None;
@@ -158,8 +157,7 @@ impl App {
                 AppState::Error(_) => {}
             }
         }
-        let mut root = ui.layout(flex::column().align(Align::Stretch));
-        root.child()
+        ui.child()
             .item(flex::item().height(Sizing::fixed(3)))
             .build(|mut ui: Ui<'_>| {
                 ui.insert(panel(""));
@@ -179,7 +177,7 @@ impl App {
                     ),
                 );
             });
-        root.child()
+        ui.child()
             .item(flex::item().grow())
             .id(Id::new("screen"))
             .build(|ui: Ui<'_>| match &mut self.state {
@@ -192,7 +190,7 @@ impl App {
             AppState::Processing(_) => "↑/↓/j/k: scroll  q: quit",
             AppState::Error(_) => "esc/q: quit",
         };
-        root.child()
+        ui.child()
             .item(flex::item().height(Sizing::fixed(3)))
             .insert(
                 Text::new(footer).options(
@@ -219,7 +217,7 @@ impl App {
                         let _ = tx.send(Event::Progress(event));
                     });
                 });
-                root.request_frame();
+                ui.request_frame();
             }
         }
     }
