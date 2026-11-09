@@ -1,8 +1,8 @@
 pub use comic::{
-    ComicConfig, ComicStage, ComicStatus, DevicePreset, ImageFormat, OutputFormat, PngCompression,
-    ProcessedImage, ProgressEvent, SplitStrategy,
+    ComicConfig, DevicePreset, ImageFormat, OutputFormat, PngCompression, ProcessedImage,
+    SplitStrategy,
 };
-pub use pipeline::process_files;
+pub use pipeline::{process_files, ProgressEvent};
 
 pub mod comic_archive;
 pub mod image_processor;

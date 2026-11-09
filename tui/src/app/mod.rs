@@ -148,7 +148,9 @@ impl App {
         let mut start = false;
         if let Some((key, fine)) = key {
             match &mut self.state {
-                AppState::Config(state) => start = state.handle_key(key, fine),
+                AppState::Config(state) => {
+                    start = state.handle_key(key, fine);
+                }
                 AppState::Processing(state) => state.handle_key(key),
                 AppState::Error(_) if key == Key::Escape => {
                     ui.context_mut().quit();
@@ -181,7 +183,9 @@ impl App {
             .item(flex::item().grow())
             .id(Id::new("screen"))
             .build(|ui: Ui<'_>| match &mut self.state {
-                AppState::Config(state) => start |= state.show(ui),
+                AppState::Config(state) => {
+                    start |= state.show(ui);
+                }
                 AppState::Processing(state) => state.show(ui),
                 AppState::Error(error) => error.show(ui),
             });
@@ -203,10 +207,10 @@ impl App {
                     .iter()
                     .filter(|(_, checked)| *checked)
                     .map(|(file, _)| file.archive_path.clone())
-                    .collect();
+                    .collect::<Vec<_>>();
                 let config = state.config.clone();
                 let _ = settings::save(&config);
-                self.state = AppState::Processing(ProgressState::new(config.output_format));
+                self.state = AppState::Processing(ProgressState::new(&files));
                 let output = self.output_dir.clone();
                 let tx = self.tx.clone();
                 rayon::spawn(move || {

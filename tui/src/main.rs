@@ -1,11 +1,8 @@
 mod app;
 mod settings;
 
-use anyhow::Context;
 use clap::Parser;
-
 use std::path::PathBuf;
-use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, Layer};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -20,49 +17,10 @@ struct Args {
     /// Optional output directory (defaults to input {directory}/comically)
     #[arg(short, long)]
     output: Option<PathBuf>,
-
-    /// Enable debug logging to file
-    #[arg(long)]
-    debug: bool,
 }
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
-
-    // Only initialize file logging if --debug flag is set
-    if args.debug {
-        let log_path = "comically.log";
-        let log_file =
-            std::fs::File::create(log_path).context("Failed to create debug log file")?;
-
-        // Set log level to debug when --debug is used
-        std::env::set_var(
-            "RUST_LOG",
-            std::env::var("RUST_LOG").unwrap_or_else(|_| {
-                format!("{}=debug,comically_core=debug", env!("CARGO_CRATE_NAME"))
-            }),
-        );
-
-        let file_subscriber = tracing_subscriber::fmt::layer()
-            .with_file(true)
-            .with_line_number(true)
-            .with_writer(log_file)
-            .with_target(false)
-            .with_ansi(false)
-            .with_filter(tracing_subscriber::filter::EnvFilter::from_default_env());
-
-        tracing_subscriber::registry()
-            .with(file_subscriber)
-            .with(tracing_error::ErrorLayer::default())
-            .init();
-
-        log::info!("Debug logging enabled - writing to {}", log_path);
-    } else {
-        // Initialize a no-op subscriber when debug is not enabled
-        tracing_subscriber::registry()
-            .with(tracing_error::ErrorLayer::default())
-            .init();
-    }
 
     app::run(args.directory, args.output)
 }

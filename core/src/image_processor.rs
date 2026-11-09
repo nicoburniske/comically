@@ -9,75 +9,43 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 use std::path::Path;
 use webp::WebPMemory;
 
-use crate::comic::{
-    ComicConfig, ComicStatus, ImageFormat, PngCompression, ProcessedImage, ProgressEvent,
-    SplitStrategy,
-};
+use crate::comic::{ComicConfig, ImageFormat, PngCompression, ProcessedImage, SplitStrategy};
 use crate::comic_archive::ArchiveFile;
 
 pub fn process_archive_images(
     archive: impl Iterator<Item = anyhow::Result<ArchiveFile>> + Send,
-    config: ComicConfig,
+    config: &ComicConfig,
     output_dir: &Path,
-    comic_id: usize,
-    progress: &(dyn Fn(ProgressEvent) + Sync),
+    progress: impl Fn() + Sync,
 ) -> Result<Vec<ProcessedImage>> {
-    log::info!("Processing archive images");
-
     let mut images = archive
         .par_bridge()
-        .filter_map(|load| {
-            if let Err(e) = &load {
-                log::warn!("Failed to load image: {}", e);
+        .try_fold(Vec::new, |mut images, entry| -> Result<_> {
+            let archive_file = entry?;
+            let img = load_from_memory(&archive_file.data).with_context(|| {
+                format!("Failed to decode {}", archive_file.file_name.display())
+            })?;
+            for (index, img) in process_image(img, config).into_iter().enumerate() {
+                let file = archive_file.parent().display();
+                let stem = archive_file.file_stem().to_string_lossy();
+                let extension = config.image_format.extension();
+                let path = output_dir.join(format!("{file}_{stem}_{index}.{extension}"));
+                let dimensions = img.dimensions();
+                save_image(&img, &path, &config.image_format)
+                    .with_context(|| format!("Failed to save {}", path.display()))?;
+                images.push(ProcessedImage { path, dimensions });
             }
-            load.ok()
+            progress();
+            Ok(images)
         })
-        .filter_map(|archive_file| {
-            let Ok(img) = load_from_memory(&archive_file.data) else {
-                log::warn!("Failed to load image: {}", archive_file.file_name.display());
-                return None;
-            };
-
-            Some((archive_file, process_image(img, &config)))
-        })
-        .flat_map(|(archive_file, images)| {
-            let result = images
-                .into_iter()
-                .enumerate()
-                .filter_map(|(ii, img)| {
-                    let path = {
-                        let file = archive_file.parent().display();
-                        let stem = archive_file.file_stem().to_string_lossy();
-                        let extension = config.image_format.extension();
-                        output_dir.join(format!("{file}_{stem}_{ii}.{extension}",))
-                    };
-                    let dimensions = img.dimensions();
-                    match save_image(&img, &path, &config.image_format) {
-                        Ok(_) => {
-                            log::trace!("Saved image: {}", path.display());
-                            Some(ProcessedImage { path, dimensions })
-                        }
-                        Err(e) => {
-                            log::warn!("Failed to save {}: {}", path.display(), e);
-                            None
-                        }
-                    }
-                })
-                .collect::<Vec<_>>();
-
-            if !result.is_empty() {
-                progress(ProgressEvent::ComicUpdate {
-                    id: comic_id,
-                    status: ComicStatus::ImageProcessed,
-                });
-            }
-
-            result
-        })
-        .collect::<Vec<_>>();
+        .try_reduce(Vec::new, |mut images, mut other| {
+            images.append(&mut other);
+            Ok(images)
+        })?;
 
     images.sort_by(|a, b| a.path.as_os_str().cmp(b.path.as_os_str()));
-    images.dedup_by_key(|i| i.path.as_os_str().to_owned());
+    images.dedup_by(|a, b| a.path == b.path);
+    anyhow::ensure!(!images.is_empty(), "No images found in archive");
 
     Ok(images)
 }

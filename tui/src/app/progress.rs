@@ -4,58 +4,73 @@ use blit_tui::{
     atom::Gauge,
     color::Color,
     layout::{flex, Align, Sizing},
-    text::{HorizontalAlign, TextOptions},
     widget::{Block, ScrollState, Text, UniformList},
     BoundsClip, Ui,
 };
-use comically_core::{ComicStage, ComicStatus, OutputFormat, ProgressEvent};
-use std::time::{Duration, Instant};
+use comically_core::ProgressEvent;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 pub struct ProgressState {
     start: Instant,
     comics: Vec<ComicState>,
     complete: Option<Duration>,
     scroll: ScrollState,
-    output_format: OutputFormat,
 }
 
 struct ComicState {
     title: String,
-    status: ComicStatus,
-    timings: Vec<(ComicStage, Duration)>,
-    images_processed: usize,
-    total_images: usize,
+    status: Status,
+}
+
+enum Status {
+    Waiting,
+    Processing {
+        start: Instant,
+        processed: usize,
+        total: usize,
+    },
+    Packaging {
+        start: Instant,
+    },
+    Finished(anyhow::Result<(Duration, Duration)>),
 }
 
 impl ProgressState {
-    pub fn new(output_format: OutputFormat) -> Self {
+    pub fn new(files: &[PathBuf]) -> Self {
         Self {
             start: Instant::now(),
-            comics: Vec::new(),
-            complete: None,
+            comics: files
+                .iter()
+                .map(|file| ComicState {
+                    title: file
+                        .file_stem()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    status: Status::Waiting,
+                })
+                .collect(),
+            complete: files.is_empty().then_some(Duration::ZERO),
             scroll: ScrollState::new(),
-            output_format,
         }
     }
 
     pub fn show(&mut self, ui: Ui<'_>) {
         let mut column = ui.layout(flex::column().align(Align::Stretch));
-        let successful = self
+        let finished = self
             .comics
             .iter()
-            .filter(|comic| matches!(comic.status, ComicStatus::Success))
+            .filter(|comic| matches!(comic.status, Status::Finished(_)))
             .count();
         let failed = self
             .comics
             .iter()
-            .filter(|comic| matches!(comic.status, ComicStatus::Failed { .. }))
+            .filter(|comic| matches!(comic.status, Status::Finished(Err(_))))
             .count();
-        let ratio = self
-            .comics
-            .iter()
-            .map(|comic| comic.ratio(self.output_format))
-            .sum::<f64>()
-            / self.comics.len().max(1) as f64;
+        let ratio = finished as f64 / self.comics.len().max(1) as f64;
         let elapsed = self.complete.unwrap_or_else(|| self.start.elapsed());
         column
             .child()
@@ -68,7 +83,7 @@ impl ProgressState {
                         ui,
                         ratio,
                         format_args!(
-                            "{successful}/{} complete · {failed} failed ({:.1}s)",
+                            "{finished}/{} finished · {failed} failed ({:.1}s)",
                             self.comics.len(),
                             elapsed.as_secs_f64()
                         ),
@@ -92,94 +107,44 @@ impl ProgressState {
                                 .item(flex::item().width(Sizing::percent(0.25)))
                                 .insert(Text::new(&comic.title));
                             row.child().item(flex::item().width(Sizing::grow())).build(
-                                |ui: Ui<'_>| match &comic.status {
-                                    ComicStatus::Waiting => {
+                                |mut ui: Ui<'_>| match &comic.status {
+                                    Status::Waiting => {
                                         gauge(ui, 0.0, format_args!("waiting"), Color::DARK_GRAY)
                                     }
-                                    ComicStatus::Progress {
-                                        stage,
-                                        progress,
+                                    Status::Processing {
                                         start,
+                                        processed,
+                                        total,
                                     } => gauge(
                                         ui,
-                                        progress / 100.0,
+                                        *processed as f64 / (*total).max(1) as f64,
                                         format_args!(
-                                            "{stage} {:.1}s",
-                                            start.elapsed().as_secs_f64()
-                                        ),
-                                        stage_color(*stage),
-                                    ),
-                                    ComicStatus::ImageProcessingStart { start, .. } => gauge(
-                                        ui,
-                                        comic.images_processed as f64
-                                            / comic.total_images.max(1) as f64,
-                                        format_args!(
-                                            "{}/{} images {:.1}s",
-                                            comic.images_processed,
-                                            comic.total_images,
+                                            "{processed}/{total} images {:.1}s",
                                             start.elapsed().as_secs_f64()
                                         ),
                                         Color::MAGENTA,
                                     ),
-                                    ComicStatus::Success => {
-                                        let total: Duration = comic
-                                            .timings
-                                            .iter()
-                                            .map(|(_, duration)| *duration)
-                                            .sum();
-                                        let mut timing =
-                                            ui.layout(flex::row().align(Align::Stretch));
-                                        {
-                                            let mut bar = timing
-                                                .child()
-                                                .item(flex::item().width(Sizing::grow()))
-                                                .layout(flex::row().align(Align::Stretch));
-                                            for (stage, duration) in &comic.timings {
-                                                let fraction = (duration.as_secs_f64()
-                                                    / total.as_secs_f64().max(f64::EPSILON))
-                                                    as f32;
-                                                let mut segment = bar
-                                                    .child()
-                                                    .item(flex::item().width(Sizing::percent(
-                                                        fraction.clamp(0.0, 1.0),
-                                                    )))
-                                                    .layout(());
-                                                segment.insert(
-                                                    Block::new().background(stage_color(*stage)),
-                                                );
-                                                segment.insert(
-                                                    Text::new(format_args!(
-                                                        "{:.1}s",
-                                                        duration.as_secs_f64()
-                                                    ))
-                                                    .options(
-                                                        TextOptions::new().horizontal_align(
-                                                            HorizontalAlign::Center,
-                                                        ),
-                                                    ),
-                                                );
-                                            }
-                                        }
-                                        timing
-                                            .child()
-                                            .item(flex::item().width(Sizing::fixed(10)))
-                                            .insert(
-                                                Text::new(format_args!(
-                                                    "{:.1}s",
-                                                    total.as_secs_f64()
-                                                ))
-                                                .options(
-                                                    TextOptions::new()
-                                                        .horizontal_align(HorizontalAlign::Center),
-                                                ),
-                                            );
-                                    }
-                                    ComicStatus::Failed { error } => {
-                                        gauge(ui, 1.0, format_args!("{error}"), Color::RED)
-                                    }
-                                    _ => unreachable!(
-                                        "transient events do not replace the current status"
+                                    Status::Packaging { start } => ui.insert(
+                                        Text::new(format_args!(
+                                            "packaging {:.1}s",
+                                            start.elapsed().as_secs_f64()
+                                        ))
+                                        .color(Color::GREEN),
                                     ),
+                                    Status::Finished(Ok((processing, packaging))) => gauge(
+                                        ui,
+                                        1.0,
+                                        format_args!(
+                                            "process {:.1}s · package {:.1}s · total {:.1}s",
+                                            processing.as_secs_f64(),
+                                            packaging.as_secs_f64(),
+                                            (*processing + *packaging).as_secs_f64()
+                                        ),
+                                        Color::GREEN,
+                                    ),
+                                    Status::Finished(Err(error)) => {
+                                        gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)
+                                    }
                                 },
                             );
                         },
@@ -192,58 +157,37 @@ impl ProgressState {
                     ),
             );
         }
-        let mut legend = column
-            .child()
-            .item(flex::item().height(Sizing::fixed(1)))
-            .layout(flex::row().gap(2));
-        for stage in [ComicStage::Process, ComicStage::Package] {
-            legend
-                .child()
-                .insert(Text::new(format_args!("██ {stage}")).color(stage_color(stage)));
-        }
     }
 
     pub fn handle_event(&mut self, event: ProgressEvent) {
         match event {
-            ProgressEvent::RegisterComic { id, file_name } => {
-                let comic = ComicState {
-                    title: file_name,
-                    status: ComicStatus::Waiting,
-                    timings: Vec::new(),
-                    images_processed: 0,
-                    total_images: 0,
+            ProgressEvent::Started { id, total_images } => {
+                self.comics[id].status = Status::Processing {
+                    start: Instant::now(),
+                    processed: 0,
+                    total: total_images,
                 };
-                if id == self.comics.len() {
-                    self.comics.push(comic);
-                } else {
-                    self.comics[id] = comic;
+            }
+            ProgressEvent::ImageProcessed { id } => {
+                if let Status::Processing { processed, .. } = &mut self.comics[id].status {
+                    *processed += 1;
                 }
             }
-            ProgressEvent::ComicUpdate { id, status } => {
-                let comic = &mut self.comics[id];
-                match status {
-                    ComicStatus::StageCompleted { stage, duration } => {
-                        comic.timings.push((stage, duration))
-                    }
-                    ComicStatus::ImageProcessingComplete { duration } => {
-                        comic.timings.push((ComicStage::Process, duration))
-                    }
-                    ComicStatus::ImageProcessed => comic.images_processed += 1,
-                    ComicStatus::ImageProcessingStart {
-                        total_images,
-                        start,
-                    } => {
-                        comic.total_images = total_images;
-                        comic.images_processed = 0;
-                        comic.status = ComicStatus::ImageProcessingStart {
-                            total_images,
-                            start,
-                        };
-                    }
-                    status => comic.status = status,
+            ProgressEvent::Packaging { id } => {
+                self.comics[id].status = Status::Packaging {
+                    start: Instant::now(),
+                };
+            }
+            ProgressEvent::Finished { id, result } => {
+                self.comics[id].status = Status::Finished(result);
+                if self
+                    .comics
+                    .iter()
+                    .all(|comic| matches!(comic.status, Status::Finished(_)))
+                {
+                    self.complete = Some(self.start.elapsed());
                 }
             }
-            ProgressEvent::ProcessingComplete => self.complete = Some(self.start.elapsed()),
         }
     }
 
@@ -262,36 +206,7 @@ impl ProgressState {
     }
 }
 
-impl ComicState {
-    fn ratio(&self, format: OutputFormat) -> f64 {
-        match self.status {
-            ComicStatus::Success | ComicStatus::Failed { .. } => 1.0,
-            ComicStatus::Progress {
-                stage, progress, ..
-            } => {
-                let completed = match stage {
-                    ComicStage::Process => 0.0,
-                    ComicStage::Package => format.stage_weight(ComicStage::Process),
-                };
-                (completed + format.stage_weight(stage) * progress / 100.0).clamp(0.0, 1.0)
-            }
-            ComicStatus::ImageProcessingStart { .. } => {
-                format.stage_weight(ComicStage::Process) * self.images_processed as f64
-                    / self.total_images.max(1) as f64
-            }
-            _ => 0.0,
-        }
-    }
-}
-
 fn gauge(mut ui: Ui<'_>, ratio: f64, label: std::fmt::Arguments<'_>, color: Color) {
     let label = ui.context_mut().renderer_mut().text_run_fmt(label);
     ui.insert(Gauge::new(ratio).filled(color).label(label));
-}
-
-fn stage_color(stage: ComicStage) -> Color {
-    match stage {
-        ComicStage::Process => Color::MAGENTA,
-        ComicStage::Package => Color::GREEN,
-    }
 }

@@ -1,68 +1,4 @@
-use std::{
-    borrow::Cow,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
-
-#[derive(Debug, Clone, Copy)]
-pub enum ComicStage {
-    Process,
-    Package,
-}
-
-impl std::fmt::Display for ComicStage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ComicStage::Process => write!(f, "process"),
-            ComicStage::Package => write!(f, "package"),
-        }
-    }
-}
-
-impl OutputFormat {
-    pub fn stage_weight(&self, stage: ComicStage) -> f64 {
-        match (self, stage) {
-            (OutputFormat::Mobi, ComicStage::Process) => 0.5,
-            (OutputFormat::Mobi, ComicStage::Package) => 0.5,
-            (OutputFormat::Epub, ComicStage::Process) => 0.8,
-            (OutputFormat::Epub, ComicStage::Package) => 0.2,
-            (OutputFormat::Cbz, ComicStage::Process) => 0.85,
-            (OutputFormat::Cbz, ComicStage::Package) => 0.15,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ComicStatus {
-    Waiting,
-    Progress {
-        stage: ComicStage,
-        progress: f64,
-        start: Instant,
-    },
-    ImageProcessingStart {
-        total_images: usize,
-        start: Instant,
-    },
-    ImageProcessed,
-    ImageProcessingComplete {
-        duration: Duration,
-    },
-    StageCompleted {
-        stage: ComicStage,
-        duration: Duration,
-    },
-    Success,
-    Failed {
-        error: anyhow::Error,
-    },
-}
-
-pub enum ProgressEvent {
-    RegisterComic { id: usize, file_name: String },
-    ComicUpdate { id: usize, status: ComicStatus },
-    ProcessingComplete,
-}
+use std::{borrow::Cow, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SplitStrategy {
@@ -182,9 +118,7 @@ pub struct ProcessedImage {
     pub dimensions: (u32, u32),
 }
 
-pub struct Comic<'a> {
-    pub id: usize,
-    pub progress: &'a (dyn Fn(ProgressEvent) + Sync),
+pub struct Comic {
     pub temp_dir: tempfile::TempDir,
     pub processed_dir: PathBuf,
     pub processed_files: Vec<ProcessedImage>,
@@ -194,45 +128,19 @@ pub struct Comic<'a> {
     pub config: ComicConfig,
 }
 
-impl std::fmt::Debug for Comic<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Comic")
-            .field("id", &self.id)
-            .field("temp_dir", &self.temp_dir)
-            .field("processed_dir", &self.processed_dir)
-            .field("processed_files", &self.processed_files.len())
-            .field("title", &self.title)
-            .field("output_dir", &self.output_dir)
-            .field("input", &self.input)
-            .field("config", &self.config)
-            .finish()
-    }
-}
-
-impl Drop for Comic<'_> {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.temp_dir);
-    }
-}
-
-impl<'a> Comic<'a> {
-    pub fn new(
-        id: usize,
-        file: PathBuf,
-        output_dir: PathBuf,
-        title: String,
-        config: ComicConfig,
-        progress: &'a (dyn Fn(ProgressEvent) + Sync),
-    ) -> anyhow::Result<Self> {
+impl Comic {
+    pub fn new(file: PathBuf, output_dir: PathBuf, config: ComicConfig) -> anyhow::Result<Self> {
         let temp_dir = tempfile::tempdir()?;
 
         let comic = Comic {
-            id,
-            progress,
             processed_dir: temp_dir.path().join("Processed"),
             temp_dir,
             processed_files: Vec::new(),
-            title,
+            title: file
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             output_dir,
             input: file,
             config,
@@ -241,21 +149,6 @@ impl<'a> Comic<'a> {
         std::fs::create_dir_all(comic.processed_dir())?;
 
         Ok(comic)
-    }
-
-    pub fn with_try<F, T>(&mut self, f: F) -> Option<T>
-    where
-        F: FnOnce(&mut Comic) -> anyhow::Result<T>,
-    {
-        let result = f(self);
-        match result {
-            Ok(t) => Some(t),
-            Err(e) => {
-                log::error!("Error in comic: {} {e}", self.title);
-                self.failed(e);
-                None
-            }
-        }
     }
 
     pub fn processed_dir(&self) -> &std::path::Path {
@@ -282,59 +175,6 @@ impl<'a> Comic<'a> {
         // don't use .with_extension() bc it replaces everything after the first dot
         self.output_dir.join(format!("{}.{}", filename, extension))
     }
-
-    pub fn update_status(&self, stage: ComicStage, progress: f64) -> Instant {
-        let start = Instant::now();
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::Progress {
-                stage,
-                progress,
-                start,
-            },
-        });
-        start
-    }
-
-    pub fn stage_completed(&self, stage: ComicStage, duration: Duration) {
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::StageCompleted { stage, duration },
-        });
-    }
-
-    pub fn success(&self) {
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::Success,
-        });
-    }
-
-    pub fn failed(&self, error: anyhow::Error) {
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::Failed { error },
-        });
-    }
-
-    pub fn image_processing_start(&self, total_images: usize) -> Instant {
-        let start = Instant::now();
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::ImageProcessingStart {
-                total_images,
-                start,
-            },
-        });
-        start
-    }
-
-    pub fn image_processing_complete(&self, duration: Duration) {
-        (self.progress)(ProgressEvent::ComicUpdate {
-            id: self.id,
-            status: ComicStatus::ImageProcessingComplete { duration },
-        });
-    }
 }
 
 #[test]
@@ -343,18 +183,14 @@ fn output_path_with_dots() {
 
     let temp_dir = TempDir::new().unwrap();
     let output_dir = temp_dir.path().join("output");
-    let progress = |_| {};
 
     let mut config = ComicConfig::default();
     config.output_format = OutputFormat::Cbz;
 
     let comic = Comic::new(
-        0,
         PathBuf::from("Dr. STONE v01 (2018) (Digital) (1r0n).cbz"),
         output_dir.clone(),
-        "Dr. STONE v01 (2018) (Digital) (1r0n)".to_string(),
         config,
-        &progress,
     )
     .unwrap();
 

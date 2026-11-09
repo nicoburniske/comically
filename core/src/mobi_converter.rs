@@ -28,7 +28,6 @@ pub fn create_mobi(comic: &Comic) -> Result<()> {
         ImageFormat::Jpeg { quality } => quality,
         _ => anyhow::bail!("MOBI requires JPEG pages"),
     };
-    log::info!("Building native MOBI: {}", comic.title);
 
     let mut legacy = String::from("<html><head></head><body>");
     let mut modern = String::new();

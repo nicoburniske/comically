@@ -4,14 +4,10 @@ use crate::comic::{ComicConfig, ProcessedImage};
 #[test]
 fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let progress = |_| {};
     let mut comic = Comic::new(
-        0,
         directory.path().join("日本語.cbz"),
         directory.path().into(),
-        "日本語".into(),
         ComicConfig::default(),
-        &progress,
     )?;
     let page = comic.processed_dir().join("page.jpg");
     image::RgbImage::new(16, 24).save(&page)?;
