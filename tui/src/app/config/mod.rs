@@ -4,14 +4,14 @@ mod help;
 use super::utils::{adjuster, button, control, panel, SelectedRow};
 use super::Event;
 use crate::settings;
-use blit::{Animation, AnimationOptions, Id, Key};
+use blit::{Animation, AnimationOptions, Easing, Id, Key, Tween};
 use blit_tui::{
     atom::{Image, Tint},
     color::Color,
     image::{ImageData, ImageFit, ImageFormat as PixelFormat, ImageHandle, ImagePixels},
     interact,
     layout::{absolute, flex, Align, Sizing},
-    text::{TextAttributes, TextOptions, TextWrap},
+    text::{HorizontalAlign, Span, TextAttributes, TextOptions, TextWrap, VerticalAlign},
     widget::{Block, ScrollArea, ScrollState, Text, UniformList},
     BoundsClip, TuiContext, Ui,
 };
@@ -22,7 +22,7 @@ use comically_core::{
 use device_selector::DEVICE_PRESETS;
 use help::KEYBINDINGS;
 use imageproc::image::DynamicImage;
-use std::{path::PathBuf, sync::mpsc, thread};
+use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
 pub struct ConfigState {
     pub files: Vec<(MangaFile, bool)>,
@@ -372,7 +372,30 @@ impl ConfigState {
                 .item(flex::item().grow())
                 .build(|mut ui: Ui<'_>| {
                     if self.preview.loading {
-                        ui.insert(Text::new("loading…"));
+                        let phase = ui.animate_loop(
+                            Id::new("preview loading"),
+                            Tween::new(Duration::from_millis(1400), Easing::LINEAR),
+                        );
+                        let spans = std::array::from_fn::<_, 10, _>(|index| {
+                            if index == 9 {
+                                Span::new("\n\nloading preview").attributes(TextAttributes::DIM)
+                            } else {
+                                let level = ((phase * std::f32::consts::TAU - index as f32 * 0.55)
+                                    .sin()
+                                    * 3.5
+                                    + 3.5)
+                                    .round() as usize;
+                                Span::new(["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][level])
+                                    .color(Color::CYAN)
+                            }
+                        });
+                        ui.insert(
+                            Text::rich(&spans).options(
+                                TextOptions::new()
+                                    .horizontal_align(HorizontalAlign::Center)
+                                    .vertical_align(VerticalAlign::Center),
+                            ),
+                        );
                     } else if let Some(error) = &self.preview.error {
                         ui.insert(
                             Text::new(error)
