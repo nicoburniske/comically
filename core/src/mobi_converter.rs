@@ -17,7 +17,7 @@ use std::{
 use crate::comic::{Comic, ImageFormat};
 
 // comic format structures adapted from kindling see THIRD_PARTY_NOTICES
-pub fn create_mobi(comic: &Comic) -> Result<()> {
+pub fn create_mobi(comic: &Comic, page_done: impl Fn() + Sync) -> Result<()> {
     let page_count = comic.processed_files.len();
     ensure!(page_count > 0, "No images found to create MOBI");
     ensure!(page_count < u16::MAX as usize, "Too many pages for MOBI");
@@ -123,12 +123,14 @@ pub fn create_mobi(comic: &Comic) -> Result<()> {
                 size,
                 hd: size > 128 * 1024,
             };
-            if size <= 128 * 1024 {
-                Ok((original, None))
+            let image = if size <= 128 * 1024 {
+                (original, None)
             } else {
                 let reduced = bounded_jpeg(image::open(&page.path)?, quality)?;
-                Ok((Record::Bytes(reduced), Some(original)))
-            }
+                (Record::Bytes(reduced), Some(original))
+            };
+            page_done();
+            Ok(image)
         })
         .collect::<Result<Vec<_>>>()?;
     for (i, (image, original)) in images.into_iter().enumerate() {

@@ -34,6 +34,8 @@ enum Status {
     },
     Packaging {
         start: Instant,
+        packaged: usize,
+        total: usize,
     },
     Finished(anyhow::Result<(Duration, Duration)>),
 }
@@ -107,7 +109,7 @@ impl ProgressState {
                                 .item(flex::item().width(Sizing::percent(0.25)))
                                 .insert(Text::new(&comic.title));
                             row.child().item(flex::item().width(Sizing::grow())).build(
-                                |mut ui: Ui<'_>| match &comic.status {
+                                |ui: Ui<'_>| match &comic.status {
                                     Status::Waiting => {
                                         gauge(ui, 0.0, format_args!("waiting"), Color::DARK_GRAY)
                                     }
@@ -124,12 +126,23 @@ impl ProgressState {
                                         ),
                                         Color::MAGENTA,
                                     ),
-                                    Status::Packaging { start } => ui.insert(
-                                        Text::new(format_args!(
-                                            "packaging {:.1}s",
+                                    Status::Packaging {
+                                        start,
+                                        packaged,
+                                        total,
+                                    } => gauge(
+                                        ui,
+                                        *packaged as f64 / (*total).max(1) as f64,
+                                        format_args!(
+                                            "{} {packaged}/{total} pages {:.1}s",
+                                            if packaged == total {
+                                                "finalizing"
+                                            } else {
+                                                "packaging"
+                                            },
                                             start.elapsed().as_secs_f64()
-                                        ))
-                                        .color(Color::GREEN),
+                                        ),
+                                        Color::YELLOW,
                                     ),
                                     Status::Finished(Ok((processing, packaging))) => gauge(
                                         ui,
@@ -173,10 +186,17 @@ impl ProgressState {
                     *processed += 1;
                 }
             }
-            ProgressEvent::Packaging { id } => {
+            ProgressEvent::Packaging { id, total_images } => {
                 self.comics[id].status = Status::Packaging {
                     start: Instant::now(),
+                    packaged: 0,
+                    total: total_images,
                 };
+            }
+            ProgressEvent::ImagePackaged { id } => {
+                if let Status::Packaging { packaged, .. } = &mut self.comics[id].status {
+                    *packaged += 1;
+                }
             }
             ProgressEvent::Finished { id, result } => {
                 self.comics[id].status = Status::Finished(result);

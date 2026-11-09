@@ -199,20 +199,14 @@ impl ConfigState {
                                     self.selected_field = None;
                                 }
                                 let (file, checked) = &self.files[index];
-                                let attributes = if index == self.selected {
+                                ui.insert(Text::new(format_args!(
+                                    "{} {}",
+                                    if *checked { "[✓]" } else { "[ ]" },
+                                    file.name
+                                )));
+                                if index == self.selected {
                                     ui.insert(SelectedRow);
-                                    TextAttributes::INVERSE
-                                } else {
-                                    TextAttributes::NONE
-                                };
-                                ui.insert(
-                                    Text::new(format_args!(
-                                        "{} {}",
-                                        if *checked { "[✓]" } else { "[ ]" },
-                                        file.name
-                                    ))
-                                    .attributes(attributes),
-                                );
+                                }
                             },
                             |mut ui: Ui<'_>| {
                                 ui.insert(Block::new().background(Color::Reset));
@@ -546,46 +540,34 @@ impl ConfigState {
                                 modal.selected = index;
                                 confirm = dropdown;
                             }
-                            let attributes = if modal.selected == index {
-                                ui.insert(SelectedRow);
-                                TextAttributes::INVERSE
-                            } else {
-                                TextAttributes::NONE
-                            };
                             match modal.kind {
                                 ModalKind::Help => {
                                     let binding = &KEYBINDINGS[index];
-                                    ui.insert(
-                                        Text::new(format_args!(
-                                            "{:<12} {}",
-                                            binding.key, binding.action
-                                        ))
-                                        .attributes(attributes),
-                                    );
+                                    ui.insert(Text::new(format_args!(
+                                        "{:<12} {}",
+                                        binding.key, binding.action
+                                    )));
                                 }
                                 ModalKind::Devices => {
                                     let device = &DEVICE_PRESETS[index];
-                                    ui.insert(
-                                        Text::new(format_args!(
-                                            "{:<20} {:>4}×{:<4} {}",
-                                            device.name,
-                                            device.dimensions.0,
-                                            device.dimensions.1,
-                                            if *device == self.config.device {
-                                                "✓"
-                                            } else {
-                                                ""
-                                            }
-                                        ))
-                                        .attributes(attributes),
-                                    );
+                                    ui.insert(Text::new(format_args!(
+                                        "{:<20} {:>4}×{:<4} {}",
+                                        device.name,
+                                        device.dimensions.0,
+                                        device.dimensions.1,
+                                        if *device == self.config.device {
+                                            "✓"
+                                        } else {
+                                            ""
+                                        }
+                                    )));
                                 }
                                 ModalKind::Setting(setting) => {
-                                    ui.insert(
-                                        Text::new(SETTINGS[setting].2[index])
-                                            .attributes(attributes),
-                                    );
+                                    ui.insert(Text::new(SETTINGS[setting].2[index]));
                                 }
+                            }
+                            if modal.selected == index {
+                                ui.insert(SelectedRow);
                             }
                         }),
                 );

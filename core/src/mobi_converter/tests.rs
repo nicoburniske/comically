@@ -34,7 +34,7 @@ fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
         path: hd,
         dimensions: (640, 960),
     });
-    create_mobi(&comic)?;
+    create_mobi(&comic, || {})?;
     assert!(!comic.epub_file().exists());
     let data = fs::read(comic.output_path())?;
     assert_eq!(&data[60..68], b"BOOKMOBI");
@@ -124,7 +124,7 @@ fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
     let broken = directory.path().join("broken.jpg");
     fs::write(&broken, b"\xff\xd8\xff")?;
     comic.processed_files[1].path = broken;
-    assert!(create_mobi(&comic).is_err());
+    assert!(create_mobi(&comic, || {}).is_err());
     assert_eq!(fs::read(comic.output_path())?, data);
     Ok(())
 }

@@ -12,7 +12,7 @@ use zip::{
 use crate::comic::{Comic, ProcessedImage};
 
 /// Builds an EPUB file from the processed images
-pub fn build_epub(comic: &Comic) -> Result<()> {
+pub fn build_epub(comic: &Comic, page_done: impl Fn()) -> Result<()> {
     // Create EPUB working directory
     let epub_dir = comic.epub_dir();
 
@@ -48,7 +48,7 @@ pub fn build_epub(comic: &Comic) -> Result<()> {
 
     // Package as EPUB
     let epub_path = comic.epub_file();
-    create_epub_file(&epub_dir, &epub_path, &image_map)?;
+    create_epub_file(&epub_dir, &epub_path, &image_map, page_done)?;
 
     Ok(())
 }
@@ -355,6 +355,7 @@ fn create_epub_file(
     epub_dir: &Path,
     output_path: &Path,
     image_map: &[(ProcessedImage, String)],
+    page_done: impl Fn(),
 ) -> Result<()> {
     let file = File::create(output_path)?;
     let writer = BufWriter::new(file);
@@ -399,6 +400,7 @@ fn create_epub_file(
         let content = fs::File::open(path)?;
         let mut content = std::io::BufReader::new(content);
         std::io::copy(&mut content, &mut zip)?;
+        page_done();
     }
 
     zip.finish()?;

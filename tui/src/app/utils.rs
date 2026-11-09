@@ -1,7 +1,6 @@
 use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
 use blit_tui::{
     atom::{Border, BorderStyle, TitlePosition},
-    cell::{Cell, CellStyle},
     color::Color,
     interact,
     layout::{flex, Align, Sizing},
@@ -113,8 +112,6 @@ impl Atom<TuiContext> for SelectedRow {
     }
 
     fn paint(&self, cx: &mut AtomCx<'_, TuiContext>, area: PhysicalRect) {
-        cx.context_mut()
-            .cells(area)
-            .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));
+        cx.context_mut().cells(area).invert();
     }
 }

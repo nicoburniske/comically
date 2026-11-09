@@ -5,7 +5,7 @@ use zip::ZipWriter;
 
 use crate::comic::Comic;
 
-pub fn build_cbz(comic: &Comic) -> Result<()> {
+pub fn build_cbz(comic: &Comic, page_done: impl Fn()) -> Result<()> {
     let output_path = comic.output_path();
     let file = File::create(&output_path)?;
     let mut zip = ZipWriter::new(file);
@@ -19,6 +19,7 @@ pub fn build_cbz(comic: &Comic) -> Result<()> {
         let image_data = std::fs::read(&image.path)
             .with_context(|| format!("Failed to read image: {:?}", image.path))?;
         std::io::Write::write_all(&mut zip, &image_data)?;
+        page_done();
     }
 
     // TODO: Add ComicInfo.xml if we have metadata

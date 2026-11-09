@@ -20,6 +20,10 @@ pub enum ProgressEvent {
     },
     Packaging {
         id: usize,
+        total_images: usize,
+    },
+    ImagePackaged {
+        id: usize,
     },
     Finished {
         id: usize,
@@ -54,18 +58,22 @@ pub fn process_files(
                     || progress(ProgressEvent::ImageProcessed { id }),
                 )?;
                 let processing = start.elapsed();
-                progress(ProgressEvent::Packaging { id });
+                progress(ProgressEvent::Packaging {
+                    id,
+                    total_images: comic.processed_files.len(),
+                });
                 let start = Instant::now();
+                let page_done = || progress(ProgressEvent::ImagePackaged { id });
                 match config.output_format {
-                    OutputFormat::Cbz => cbz_builder::build_cbz(&comic)?,
+                    OutputFormat::Cbz => cbz_builder::build_cbz(&comic, page_done)?,
                     OutputFormat::Epub => {
-                        epub_builder::build_epub(&comic)?;
+                        epub_builder::build_epub(&comic, page_done)?;
                         let output_path = comic.output_path();
                         std::fs::rename(comic.epub_file(), &output_path).with_context(|| {
                             format!("Failed to move EPUB to output: {:?}", output_path)
                         })?;
                     }
-                    OutputFormat::Mobi => mobi_converter::create_mobi(&comic)?,
+                    OutputFormat::Mobi => mobi_converter::create_mobi(&comic, page_done)?,
                 }
                 Ok((processing, start.elapsed()))
             })();
