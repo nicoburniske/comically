@@ -21,9 +21,19 @@ pub const KEYBINDINGS: &[Keybinding] = &[
                 docs: "select or deselect all files at once. if all files are currently selected, this deselects all. otherwise selects all",
             },
             Keybinding {
+                key: "tab / shift+tab",
+                action: "prepare / progress",
+                docs: "switch between preparing comics and viewing progress. processing continues while you browse files, preview pages or change settings for another batch",
+            },
+            Keybinding {
                 key: "enter",
-                action: "start processing",
-                docs: "begin converting all selected files with current settings. files are saved to the output directory with the chosen format",
+                action: "process selected comics",
+                docs: "process selected files with current settings and open progress. you can return to prepare and submit more comics while processing continues. submitted settings stay fixed for those comics",
+            },
+            Keybinding {
+                key: "r",
+                action: "refresh / retry",
+                docs: "in prepare, refresh the input folder to find new comics. in progress, retry failed comics with their original settings",
             },
             Keybinding {
                 key: "m",
@@ -98,6 +108,6 @@ pub const KEYBINDINGS: &[Keybinding] = &[
             Keybinding {
                 key: "esc",
                 action: "cancel/close",
-                docs: "context sensitive:\n• close modal dialogs\n• deselect adjustment fields\n• cancel current operation",
+                docs: "context sensitive:\n• close modal dialogs\n• deselect adjustment fields\n• return from progress to prepare",
             },
 ];

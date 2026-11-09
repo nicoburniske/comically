@@ -4,6 +4,7 @@ mod help;
 use super::utils::{adjuster, button, control, panel, SelectedRow};
 use super::Event;
 use crate::settings;
+use anyhow::Context;
 use blit::{Animation, AnimationOptions, Easing, Id, Key, Tween};
 use blit_tui::{
     atom::{Image, Tint},
@@ -22,7 +23,12 @@ use comically_core::{
 use device_selector::DEVICE_PRESETS;
 use help::KEYBINDINGS;
 use image::DynamicImage;
-use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 pub struct ConfigState {
     pub files: Vec<(MangaFile, bool)>,
@@ -30,7 +36,7 @@ pub struct ConfigState {
     pub config: ComicConfig,
     pub preview: PreviewState,
     selected_field: Option<Field>,
-    modal: Option<Modal>,
+    pub modal: Option<Modal>,
     file_scroll: ScrollState,
     settings_scroll: ScrollState,
     preview_tx: mpsc::Sender<PreviewRequest>,
@@ -55,7 +61,7 @@ enum ModalKind {
     Setting(usize),
 }
 
-struct Modal {
+pub struct Modal {
     kind: ModalKind,
     selected: usize,
     scroll: ScrollState,
@@ -116,7 +122,7 @@ struct PreviewRequest {
 }
 
 impl ConfigState {
-    pub fn new(files: Vec<MangaFile>, event_tx: mpsc::Sender<Event>) -> Self {
+    pub fn new(input_dir: &Path, event_tx: mpsc::Sender<Event>) -> anyhow::Result<Self> {
         let (preview_tx, requests) = mpsc::channel::<PreviewRequest>();
         thread::spawn(move || {
             while let Ok(mut request) = requests.recv() {
@@ -153,7 +159,7 @@ impl ConfigState {
             }
         });
         let mut state = Self {
-            files: files.into_iter().map(|file| (file, true)).collect(),
+            files: Vec::new(),
             selected: 0,
             config: settings::load().unwrap_or_default(),
             preview: PreviewState::default(),
@@ -163,12 +169,13 @@ impl ConfigState {
             settings_scroll: ScrollState::new(),
             preview_tx,
         };
-        state.request_preview(0, Some(0));
-        state
+        state.refresh(input_dir)?;
+        Ok(state)
     }
 
     pub fn show(&mut self, ui: Ui<'_>) -> bool {
         let blocked = self.modal.is_some();
+        let count = self.files.iter().filter(|(_, selected)| *selected).count();
         let mut start = false;
         let mut main = ui.layout(flex::row().align(Align::Stretch));
         {
@@ -177,11 +184,15 @@ impl ConfigState {
                 .item(flex::item().width(Sizing::grow()))
                 .layout(flex::column().pad(1).align(Align::Stretch));
             files.insert(panel("files"));
-            let count = self.files.iter().filter(|(_, selected)| *selected).count();
             files.child().insert(
                 Text::new(format_args!("{count}/{} selected", self.files.len()))
                     .color(Color::YELLOW),
             );
+            if self.files.is_empty() {
+                files
+                    .child()
+                    .insert(Text::new("no comics found\n[r] refresh folder"));
+            }
             files
                 .child()
                 .item(flex::item().grow())
@@ -219,7 +230,7 @@ impl ConfigState {
         }
         let mut settings_scroll = std::mem::take(&mut self.settings_scroll);
         main.child()
-            .item(flex::item().width(Sizing::grow()).weight(2.0))
+            .item(flex::item().width(Sizing::grow()))
             .build(|ui: Ui<'_>| {
                 let mut settings = ui.layout(flex::column().pad(1).align(Align::Stretch));
                 settings.insert(panel("settings"));
@@ -228,12 +239,12 @@ impl ConfigState {
                         .clip(BoundsClip)
                         .build(|ui: Ui<'_>| {
                             let mut column = ui.layout(flex::column().gap(1).align(Align::Stretch));
-                            for row in 0..2 {
+                            for row in 0..3 {
                                 let mut controls = column
                                     .child()
                                     .item(flex::item().height(Sizing::fixed(4)))
                                     .layout(flex::row().gap(1).align(Align::Stretch));
-                                for index in row * 3..row * 3 + 3 {
+                                for index in row * 2..row * 2 + 2 {
                                     let (label, key, options) = SETTINGS[index];
                                     let _ = controls.area(Id::new(("setting", key)));
                                     let value = options[self.setting_selection(index)];
@@ -328,23 +339,27 @@ impl ConfigState {
                             {
                                 self.handle_key(Key::Character('d'), false);
                             }
-                            if column
-                                .child()
-                                .id(Id::new("start button"))
-                                .item(flex::item().height(Sizing::fixed(3)))
-                                .build(|ui: Ui<'_>| {
-                                    button(
-                                        ui,
-                                        "start ⏵ [enter]",
-                                        self.files.iter().any(|(_, checked)| *checked),
-                                    )
-                                })
-                                && !blocked
-                            {
-                                start = true;
-                            }
                         }),
                 );
+                if settings
+                    .child()
+                    .id(Id::new("start button"))
+                    .item(flex::item().height(Sizing::fixed(3)))
+                    .build(|ui: Ui<'_>| {
+                        button(
+                            ui,
+                            format_args!(
+                                "▶ process {count} comic{} [enter]",
+                                if count == 1 { "" } else { "s" }
+                            ),
+                            count > 0,
+                            Color::GREEN,
+                        )
+                    })
+                    && !blocked
+                {
+                    start = true;
+                }
             });
         self.settings_scroll = settings_scroll;
         {
@@ -413,7 +428,12 @@ impl ConfigState {
                 .child()
                 .item(flex::item().height(Sizing::fixed(3)))
                 .build(|ui: Ui<'_>| {
-                    button(ui, "load preview [p]", changed && !self.preview.loading)
+                    button(
+                        ui,
+                        "load preview [p]",
+                        changed && !self.preview.loading,
+                        Color::CYAN,
+                    )
                 })
                 && !blocked
             {
@@ -432,6 +452,7 @@ impl ConfigState {
                             ui,
                             label,
                             !self.preview.loading && self.preview.loaded.is_some(),
+                            Color::CYAN,
                         )
                     })
                     && !blocked
@@ -590,11 +611,11 @@ impl ConfigState {
                     && buttons
                         .child()
                         .item(flex::item().width(Sizing::grow()))
-                        .build(|ui: Ui<'_>| button(ui, "confirm [enter]", true));
+                        .build(|ui: Ui<'_>| button(ui, "confirm [enter]", true, Color::CYAN));
                 close |= buttons
                     .child()
                     .item(flex::item().width(Sizing::grow()))
-                    .build(|ui: Ui<'_>| button(ui, "close [esc]", true));
+                    .build(|ui: Ui<'_>| button(ui, "close [esc]", true, Color::CYAN));
             }
             drop(popup);
             drop(overlay);
@@ -754,6 +775,59 @@ impl ConfigState {
             );
         }
         false
+    }
+
+    pub fn refresh(&mut self, input_dir: &Path) -> anyhow::Result<()> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(input_dir)
+            .with_context(|| format!("cannot read {}", input_dir.display()))?
+        {
+            let path = entry?.path();
+            if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["cbz", "cbr", "zip", "rar"]
+                            .iter()
+                            .any(|supported| extension.eq_ignore_ascii_case(supported))
+                    })
+            {
+                let checked = self
+                    .files
+                    .iter()
+                    .find(|(file, _)| file.archive_path == path)
+                    .is_none_or(|(_, checked)| *checked);
+                files.push((
+                    MangaFile {
+                        name: path
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned(),
+                        archive_path: path,
+                    },
+                    checked,
+                ));
+            }
+        }
+        files.sort_by(|(a, _), (b, _)| a.name.cmp(&b.name));
+        self.selected = self
+            .files
+            .get(self.selected)
+            .and_then(|(selected, _)| {
+                files
+                    .iter()
+                    .position(|(file, _)| file.archive_path == selected.archive_path)
+            })
+            .unwrap_or(0);
+        self.files = files;
+        self.preview.generation += 1;
+        self.preview.loaded = None;
+        self.preview.loading = false;
+        self.preview.error = None;
+        self.request_preview(self.selected, Some(0));
+        Ok(())
     }
 
     fn setting_selection(&self, setting: usize) -> usize {

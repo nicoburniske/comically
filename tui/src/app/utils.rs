@@ -1,6 +1,6 @@
 use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
 use blit_tui::{
-    atom::{Border, BorderStyle, TitlePosition},
+    atom::{Border, BorderStyle, Tint, TitlePosition},
     color::Color,
     interact,
     layout::{flex, Align, Sizing},
@@ -16,22 +16,26 @@ pub fn panel(title: &str) -> Block<'_> {
         .title(Title::new(title).position(TitlePosition::TopCenter))
 }
 
-pub fn button<'a>(mut ui: Ui<'_>, text: impl Into<TextSource<'a>>, enabled: bool) -> bool {
+pub fn button<'a>(
+    mut ui: Ui<'_>,
+    text: impl Into<TextSource<'a>>,
+    enabled: bool,
+    color: Color,
+) -> bool {
     let press = ui.interact(interact::press());
-    let background = if !enabled {
-        Color::DARK_GRAY
-    } else if press.active {
-        Color::LIGHT_BLUE
-    } else if press.hovered {
-        Color::LIGHT_CYAN
-    } else {
-        Color::CYAN
-    };
+    let background = if enabled { color } else { Color::DARK_GRAY };
     ui.insert(
         Block::new()
             .background(background)
             .border(Border::new(background).style(BorderStyle::Rounded)),
     );
+    if enabled {
+        if press.active {
+            ui.insert(Tint::new([0; 3], 32));
+        } else if press.hovered {
+            ui.insert(Tint::new([255; 3], 24));
+        }
+    }
     ui.insert(
         Text::new(text)
             .color(if enabled { Color::BLACK } else { Color::GRAY })
@@ -64,7 +68,7 @@ pub fn control<'a>(
     column
         .child()
         .item(flex::item().height(Sizing::fixed(3)))
-        .build(|ui: Ui<'_>| button(ui, value, enabled))
+        .build(|ui: Ui<'_>| button(ui, value, enabled, Color::CYAN))
 }
 
 pub fn adjuster(
@@ -89,7 +93,7 @@ pub fn adjuster(
     let minus = row
         .child()
         .item(flex::item().width(Sizing::fixed(5)))
-        .build(|ui: Ui<'_>| button(ui, "−", true));
+        .build(|ui: Ui<'_>| button(ui, "−", true, Color::CYAN));
     row.child().item(flex::item().width(Sizing::grow())).insert(
         Text::new(value).color(Color::CYAN).options(
             TextOptions::new()
@@ -100,7 +104,7 @@ pub fn adjuster(
     let plus = row
         .child()
         .item(flex::item().width(Sizing::fixed(5)))
-        .build(|ui: Ui<'_>| button(ui, "+", true));
+        .build(|ui: Ui<'_>| button(ui, "+", true, Color::CYAN));
     i8::from(plus) - i8::from(minus)
 }
 

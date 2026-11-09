@@ -7,19 +7,20 @@ mod utils;
 use crate::settings;
 use blit::{Id, Input, Key};
 use blit_tui::{
+    atom::{Border, BorderSides},
     color::Color,
+    interact,
     layout::{flex, Align, Sizing},
     text::{HorizontalAlign, Span, TextAttributes, TextOptions, VerticalAlign},
-    widget::Text,
+    widget::{Block, Text},
     Ui,
 };
-use comically_core::{process_files, ProgressEvent};
-use config::{ConfigState, MangaFile, PreviewEvent};
+use comically_core::{process_file, ProgressEvent};
+use config::{ConfigState, PreviewEvent};
 use error::ErrorInfo;
-use progress::ProgressState;
+use progress::{ComicState, ProgressState, Status};
 use splash::SplashScreen;
 use std::{num::NonZeroUsize, path::PathBuf, sync::mpsc, time::Duration};
-use utils::panel;
 
 pub enum Event {
     Progress(ProgressEvent),
@@ -34,50 +35,15 @@ pub fn run(
     let input_dir =
         input_dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let output_dir = output_dir.unwrap_or_else(|| input_dir.join("comically"));
+    std::fs::create_dir_all(&output_dir)?;
     let (tx, rx) = mpsc::channel();
-    let initial = (|| -> anyhow::Result<Vec<MangaFile>> {
-        std::fs::create_dir_all(&output_dir)?;
-        let mut files = Vec::new();
-        for entry in std::fs::read_dir(&input_dir)? {
-            let path = entry?.path();
-            if path.is_file()
-                && path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        ["cbz", "cbr", "zip", "rar"]
-                            .iter()
-                            .any(|supported| extension.eq_ignore_ascii_case(supported))
-                    })
-            {
-                files.push(MangaFile {
-                    name: path
-                        .file_stem()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                    archive_path: path,
-                });
-            }
-        }
-        anyhow::ensure!(
-            !files.is_empty(),
-            "no comic archives in {} (supports .cbz .cbr .zip .rar)",
-            input_dir.display()
-        );
-        files.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(files)
-    })();
-    let (state, splash) = match initial {
-        Ok(files) => (
-            AppState::Config(ConfigState::new(files, tx.clone())),
-            Some(SplashScreen::new()?),
-        ),
-        Err(error) => (AppState::Error(ErrorInfo::unknown_error(error)), None),
-    };
     let mut app = App {
-        state,
-        splash,
+        config: ConfigState::new(&input_dir, tx.clone())?,
+        progress: ProgressState::new(),
+        view: View::Prepare,
+        error: None,
+        splash: Some(SplashScreen::new()?),
+        input_dir,
         output_dir,
         jobs,
         tx,
@@ -88,36 +54,33 @@ pub fn run(
 }
 
 struct App {
-    state: AppState,
+    config: ConfigState,
+    progress: ProgressState,
+    view: View,
+    error: Option<ErrorInfo>,
     splash: Option<SplashScreen>,
+    input_dir: PathBuf,
     output_dir: PathBuf,
     jobs: NonZeroUsize,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "one app owns its active screen inline"
-)]
-enum AppState {
-    Config(ConfigState),
-    Processing(ProgressState),
-    Error(ErrorInfo),
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum View {
+    Prepare,
+    Progress,
 }
 
 impl App {
     fn show(&mut self, mut ui: Ui<'_>) {
         while let Ok(event) = self.rx.try_recv() {
-            match (event, &mut self.state) {
-                (Event::Progress(event), AppState::Processing(state)) => state.handle_event(event),
-                (Event::Preview(event), AppState::Config(state)) => {
-                    state.handle_preview(event, ui.context_mut())
-                }
-                _ => {}
+            match event {
+                Event::Progress(event) => self.progress.handle_event(event),
+                Event::Preview(event) => self.config.handle_preview(event, ui.context_mut()),
             }
         }
-        let key = match ui.input() {
+        let mut key = match ui.input() {
             Input::Text(character) => Some((Key::Character(character), false)),
             Input::Key(key) if key.pressed => {
                 if key.modifiers.control() && matches!(key.key, Key::Character('c' | 'd')) {
@@ -132,12 +95,8 @@ impl App {
             ui.context_mut().quit();
             return;
         }
-        let ticking = match &self.state {
-            AppState::Config(state) => state.preview.loading,
-            AppState::Processing(state) => !state.is_complete(),
-            AppState::Error(_) => false,
-        };
-        if ticking {
+        let (running, waiting) = self.progress.counts();
+        if self.config.preview.loading || running + waiting > 0 {
             ui.timer_loop(Id::new("updates"), Duration::from_millis(100));
         }
         let mut ui = ui.layout(flex::column().align(Align::Stretch));
@@ -146,59 +105,135 @@ impl App {
                 ui.context_mut().quit();
                 return;
             }
-            if !matches!(key, Some((Key::Character(' '), _))) && !ui.child().build(splash) {
+            let skip = matches!(key, Some((Key::Character(' '), _)));
+            if !skip && !ui.child().build(splash) {
                 return;
             }
             self.splash = None;
+            if skip {
+                key = None;
+            }
         }
         let mut start = false;
         if let Some((key, fine)) = key {
-            match &mut self.state {
-                AppState::Config(state) => {
-                    start = state.handle_key(key, fine);
+            if self.error.is_some() {
+                if matches!(key, Key::Escape | Key::Enter) {
+                    self.error = None;
                 }
-                AppState::Processing(state) => state.handle_key(key),
-                AppState::Error(_) if key == Key::Escape => {
-                    ui.context_mut().quit();
-                    return;
+            } else if self.config.modal.is_some() {
+                start = self.config.handle_key(key, fine);
+            } else {
+                match key {
+                    Key::Tab => {
+                        self.view = match self.view {
+                            View::Prepare => View::Progress,
+                            View::Progress => View::Prepare,
+                        }
+                    }
+                    Key::Escape if self.view == View::Progress => self.view = View::Prepare,
+                    Key::Character('r') if self.view == View::Prepare => {
+                        if let Err(error) = self.config.refresh(&self.input_dir) {
+                            self.error = Some(ErrorInfo::unknown_error(error));
+                        }
+                    }
+                    _ => match self.view {
+                        View::Prepare => start = self.config.handle_key(key, fine),
+                        View::Progress => self.progress.handle_key(key),
+                    },
                 }
-                AppState::Error(_) => {}
             }
         }
         ui.child()
-            .item(flex::item().height(Sizing::fixed(3)))
-            .build(|mut ui: Ui<'_>| {
-                ui.insert(panel(""));
-                ui.insert(
-                    Text::rich(&[
-                        Span::new("CO"),
-                        Span::new("MI").color(Color::BLUE),
-                        Span::new("CA").color(Color::CYAN),
-                        Span::new("LL").color(Color::YELLOW),
-                        Span::new("Y").color(Color::MAGENTA),
-                    ])
-                    .attributes(TextAttributes::BOLD | TextAttributes::ITALIC)
-                    .options(
-                        TextOptions::new()
-                            .horizontal_align(HorizontalAlign::Center)
-                            .vertical_align(VerticalAlign::Center),
-                    ),
-                );
+            .item(flex::item().height(Sizing::fixed(2)))
+            .build(|ui: Ui<'_>| {
+                let mut header = ui.layout(flex::row().gap(1).align(Align::Stretch));
+                for (view, label) in [(View::Prepare, "prepare"), (View::Progress, "progress")] {
+                    header
+                        .child()
+                        .item(flex::item().width(Sizing::fixed(20)))
+                        .build(|mut ui: Ui<'_>| {
+                            let press = ui.interact(interact::press());
+                            if press.clicked && self.config.modal.is_none() {
+                                self.view = view;
+                                self.error = None;
+                                ui.request_frame();
+                            }
+                            let selected = self.view == view;
+                            let mut tab = ui.layout(flex::column().align(Align::Stretch));
+                            if selected {
+                                tab.insert(
+                                    Block::new().border(
+                                        Border::new(Color::CYAN).sides(BorderSides::BOTTOM),
+                                    ),
+                                );
+                            }
+                            tab.child()
+                                .item(flex::item().height(Sizing::fixed(1)))
+                                .build(|mut ui: Ui<'_>| {
+                                    if press.hovered {
+                                        ui.insert(Block::new().background(Color::DARK_GRAY));
+                                    }
+                                    ui.insert(
+                                        Text::new(label)
+                                            .color(if press.hovered {
+                                                Color::WHITE
+                                            } else if selected {
+                                                Color::CYAN
+                                            } else {
+                                                Color::Reset
+                                            })
+                                            .attributes(if selected {
+                                                TextAttributes::BOLD
+                                            } else {
+                                                TextAttributes::NONE
+                                            })
+                                            .options(
+                                                TextOptions::new()
+                                                    .horizontal_align(HorizontalAlign::Center),
+                                            ),
+                                    );
+                                });
+                        });
+                }
+                header
+                    .child()
+                    .item(flex::item().width(Sizing::grow()))
+                    .insert(
+                        Text::rich(&[
+                            Span::new("CO"),
+                            Span::new("MI").color(Color::BLUE),
+                            Span::new("CA").color(Color::CYAN),
+                            Span::new("LL").color(Color::YELLOW),
+                            Span::new("Y").color(Color::MAGENTA),
+                        ])
+                        .attributes(TextAttributes::BOLD)
+                        .options(
+                            TextOptions::new()
+                                .horizontal_align(HorizontalAlign::Right)
+                                .vertical_align(VerticalAlign::Center),
+                        ),
+                    );
             });
         ui.child()
             .item(flex::item().grow())
-            .id(Id::new("screen"))
-            .build(|ui: Ui<'_>| match &mut self.state {
-                AppState::Config(state) => {
-                    start |= state.show(ui);
+            .id(Id::new(("screen", self.view)))
+            .build(|ui: Ui<'_>| {
+                if let Some(error) = &self.error {
+                    error.show(ui);
+                } else {
+                    match self.view {
+                        View::Prepare => start |= self.config.show(ui),
+                        View::Progress => self.progress.show(ui, &self.output_dir),
+                    }
                 }
-                AppState::Processing(state) => state.show(ui),
-                AppState::Error(error) => error.show(ui),
             });
-        let footer = match &self.state {
-            AppState::Config(_) => "↑/↓/j/k: navigate  space: toggle  enter: start  ←/→: adjust  shift: fine  h: help  q: quit",
-            AppState::Processing(_) => "↑/↓/j/k: scroll  q: quit",
-            AppState::Error(_) => "esc/q: quit",
+        let footer = if self.error.is_some() {
+            "esc: back  q: quit"
+        } else {
+            match self.view {
+                View::Prepare => "↑/↓: navigate  space: toggle  enter: process  ←/→: adjust  r: refresh  h: help  tab/shift+tab: views  q: quit",
+                View::Progress => "↑/↓/j/k: scroll  r: retry failed  tab/shift+tab: views  esc: prepare  q: quit",
+            }
         };
         ui.child()
             .item(flex::item().height(Sizing::fixed(1)))
@@ -207,26 +242,56 @@ impl App {
                     .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
             );
         if start {
-            if let AppState::Config(state) = &self.state {
-                let files = state
-                    .files
-                    .iter()
-                    .filter(|(_, checked)| *checked)
-                    .map(|(file, _)| file.archive_path.clone())
-                    .collect::<Vec<_>>();
-                let config = state.config.clone();
-                let _ = settings::save(&config);
-                self.state = AppState::Processing(ProgressState::new(&files));
-                let output = self.output_dir.clone();
-                let jobs = self.jobs;
-                let tx = self.tx.clone();
-                std::thread::spawn(move || {
-                    process_files(files, config, output, jobs, |event| {
-                        let _ = tx.send(Event::Progress(event));
+            let config = &self.config.config;
+            for (file, checked) in &mut self.config.files {
+                if *checked {
+                    self.progress.comics.push(ComicState {
+                        path: file.archive_path.clone(),
+                        config: config.clone(),
+                        status: Status::Waiting,
                     });
-                });
-                ui.request_frame();
+                    *checked = false;
+                }
             }
+            let _ = settings::save(config);
+            self.view = View::Progress;
+            ui.request_frame();
+        }
+        let mut available = self.jobs.get().saturating_sub(self.progress.counts().0);
+        for id in 0..self.progress.comics.len() {
+            if available == 0 {
+                break;
+            }
+            let comic = &self.progress.comics[id];
+            if !matches!(comic.status, Status::Waiting) {
+                continue;
+            }
+            // serialize jobs that write the same output
+            if self.progress.comics.iter().any(|other| {
+                other.path.file_stem() == comic.path.file_stem()
+                    && other.config.output_format == comic.config.output_format
+                    && matches!(
+                        other.status,
+                        Status::Processing { .. } | Status::Packaging { .. }
+                    )
+            }) {
+                continue;
+            }
+            let file = comic.path.clone();
+            let config = comic.config.clone();
+            self.progress.comics[id].status = Status::Processing {
+                processed: 0,
+                total: 0,
+            };
+            available -= 1;
+            let output = self.output_dir.clone();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                process_file(id, file, &config, &output, |event| {
+                    let _ = tx.send(Event::Progress(event));
+                });
+            });
+            ui.request_frame();
         }
     }
 }
