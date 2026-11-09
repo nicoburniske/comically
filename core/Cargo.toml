@@ -11,7 +11,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-imageproc.workspace = true
+image.workspace = true
 rayon.workspace = true
 tempfile.workspace = true
 zip.workspace = true

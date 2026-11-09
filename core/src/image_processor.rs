@@ -1,10 +1,9 @@
 use anyhow::{Context, Result};
-use imageproc::image::{
+use image::{
     imageops::{self, FilterType},
     load_from_memory, ColorType, DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma,
     Pixel, SubImage,
 };
-use imageproc::stats::histogram;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 use std::path::Path;
 use webp::WebPMemory;
@@ -160,34 +159,23 @@ fn transform(mut img: GrayImage, brightness: i32, gamma: f32) -> GrayImage {
     let gamma = gamma.clamp(0.1, 3.0);
     // only apply gamma if it's not 1.0
     if (gamma - 1.0).abs() > 0.01 {
-        imageproc::map::map_colors_mut(&mut img, |pixel| {
-            let normalized = pixel[0] as f32 / 255.0;
+        for pixel in img.iter_mut() {
+            let normalized = *pixel as f32 / 255.0;
             let corrected = normalized.powf(gamma);
-            let new_value = (corrected * 255.0).round().clamp(0.0, 255.0) as u8;
-            Luma([new_value])
-        });
+            *pixel = (corrected * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
     }
 
-    // Apply autocontrast - find actual min/max and stretch to 0-255
-    let hist = histogram(&img);
+    let (min, max) = img.iter().fold((u8::MAX, u8::MIN), |(min, max), &pixel| {
+        (min.min(pixel), max.max(pixel))
+    });
 
-    let channel_hist = &hist.channels[0];
-
-    let min = channel_hist
-        .iter()
-        .position(|&count| count > 0)
-        .unwrap_or(0) as u8;
-    let max = channel_hist
-        .iter()
-        .rposition(|&count| count > 0)
-        .unwrap_or(255) as u8;
-
-    // Only stretch if there's a range to work with
     if max > min {
-        img = imageproc::contrast::stretch_contrast(&img, min, max, 0, 255);
+        for pixel in img.iter_mut() {
+            *pixel = (u16::from(*pixel - min) * 255 / u16::from(max - min)) as u8;
+        }
     }
 
-    // Only apply manual adjustments if explicitly set
     if brightness != 0 {
         imageops::colorops::brighten_in_place(&mut img, brightness);
     }
@@ -418,8 +406,7 @@ pub fn compress_to_jpeg<W>(img: &DynamicImage, writer: &mut W, quality: u8) -> R
 where
     W: std::io::Write,
 {
-    let mut encoder =
-        imageproc::image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality);
 
     encoder
         .encode_image(img)
@@ -437,8 +424,8 @@ pub fn compress_to_png<W>(
 where
     W: std::io::Write,
 {
-    use imageproc::image::codecs::png::{CompressionType, FilterType, PngEncoder};
-    use imageproc::image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::ImageEncoder;
 
     let compression_type = match compression {
         PngCompression::Fast => CompressionType::Fast,
@@ -514,7 +501,7 @@ fn save_image(img: &DynamicImage, path: &Path, format: &ImageFormat) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use imageproc::image::{GrayImage, Luma};
+    use image::{GrayImage, Luma};
 
     #[test]
     fn test_basic_cropping() {

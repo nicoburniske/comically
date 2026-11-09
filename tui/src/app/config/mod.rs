@@ -21,7 +21,7 @@ use comically_core::{
 };
 use device_selector::DEVICE_PRESETS;
 use help::KEYBINDINGS;
-use imageproc::image::DynamicImage;
+use image::DynamicImage;
 use std::{path::PathBuf, sync::mpsc, thread, time::Duration};
 
 pub struct ConfigState {
@@ -902,7 +902,7 @@ fn load_preview(
         },
         |index| index.min(total - 1),
     );
-    let image = imageproc::image::load_from_memory(&images.swap_remove(index).data)?;
+    let image = image::load_from_memory(&images.swap_remove(index).data)?;
     let processed = image_processor::process_image(image, config)
         .into_iter()
         .next()
@@ -913,9 +913,5 @@ fn load_preview(
         _ => 85,
     };
     image_processor::compress_to_jpeg(&processed, &mut compressed, quality)?;
-    Ok((
-        imageproc::image::load_from_memory(&compressed)?,
-        index,
-        total,
-    ))
+    Ok((image::load_from_memory(&compressed)?, index, total))
 }

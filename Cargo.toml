@@ -13,7 +13,7 @@ repository = "https://github.com/nicoburniske/comically"
 
 [workspace.dependencies]
 anyhow = "1.0"
-imageproc = "0.25"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rayon = "1.10.0"
 tempfile = "3.10"
 zip = "4.2"

@@ -12,7 +12,7 @@ repository.workspace = true
 [dependencies]
 comically-core = { path = "../core", version = "0.1.5" }
 anyhow.workspace = true
-imageproc.workspace = true
+image.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 blit = { path = "../../blit-2/kernel" }
 blit-tui = { path = "../../blit-2/tui" }

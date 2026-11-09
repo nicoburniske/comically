@@ -4,7 +4,7 @@ mod tests;
 mod text;
 
 use anyhow::{ensure, Context, Result};
-use imageproc::image::{self, codecs::jpeg::JpegEncoder, DynamicImage};
+use image::{codecs::jpeg::JpegEncoder, DynamicImage};
 use index::{Index, Strings};
 use rayon::prelude::*;
 use std::{

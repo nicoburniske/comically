@@ -10,7 +10,7 @@ use blit_tui::{
     widget::{Block, Text},
     TuiContext, Ui,
 };
-use imageproc::image::{self, GrayImage};
+use image::GrayImage;
 use std::{rc::Rc, time::Duration};
 
 pub struct SplashScreen {
