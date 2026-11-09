@@ -126,7 +126,7 @@ pub fn create_mobi(comic: &Comic, page_done: impl Fn() + Sync) -> Result<()> {
             let image = if size <= 128 * 1024 {
                 (original, None)
             } else {
-                let reduced = bounded_jpeg(image::open(&page.path)?, quality)?;
+                let reduced = bounded_jpeg(image::open(&page.path)?, quality, Some(size))?;
                 (Record::Bytes(reduced), Some(original))
             };
             page_done();
@@ -147,7 +147,7 @@ pub fn create_mobi(comic: &Comic, page_done: impl Fn() + Sync) -> Result<()> {
         }
     }
     let cover = image::open(&comic.processed_files[0].path)?.thumbnail(330, 470);
-    records.push(Record::Bytes(bounded_jpeg(cover, 80)?));
+    records.push(Record::Bytes(bounded_jpeg(cover, 80, None)?));
     let hd_count = hd_images.len() as u32;
     let legacy_flis = records.len() as u32;
     records.push(Record::Bytes(flis()));
@@ -473,32 +473,34 @@ enum Record {
     Image { path: PathBuf, size: u64, hd: bool },
 }
 
-fn bounded_jpeg(mut image: DynamicImage, quality: u8) -> Result<Vec<u8>> {
+fn bounded_jpeg(
+    mut image: DynamicImage,
+    quality: u8,
+    encoded_size: Option<u64>,
+) -> Result<Vec<u8>> {
+    let mut size = encoded_size.unwrap_or(0);
+    let mut bytes = Vec::new();
     loop {
-        let mut q = quality.clamp(1, 100);
-        loop {
-            let mut bytes = Vec::new();
-            let mut encoder = JpegEncoder::new_with_quality(&mut bytes, q);
-            encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(1));
-            image.write_with_encoder(encoder)?;
-            if bytes.len() <= 128 * 1024 {
-                return Ok(bytes);
-            }
-            let floor = quality.clamp(1, 40);
-            if q == floor {
-                break;
-            }
-            q = q.saturating_sub(10).max(floor);
+        if size > 128 * 1024 {
+            let scale = (128.0 * 1024.0 / size as f64).sqrt() * 0.95;
+            image = image.resize(
+                ((image.width() as f64 * scale) as u32).max(1),
+                ((image.height() as f64 * scale) as u32).max(1),
+                image::imageops::FilterType::Lanczos3,
+            );
+        }
+        bytes.clear();
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, quality.clamp(1, 100));
+        encoder.set_pixel_density(image::codecs::jpeg::PixelDensity::dpi(1));
+        image.write_with_encoder(encoder)?;
+        if bytes.len() <= 128 * 1024 {
+            return Ok(bytes);
         }
         ensure!(
             image.width() > 1 || image.height() > 1,
             "Cannot fit MOBI image record"
         );
-        image = image.resize(
-            (image.width() / 2).max(1),
-            (image.height() / 2).max(1),
-            image::imageops::FilterType::Lanczos3,
-        );
+        size = bytes.len() as u64;
     }
 }
 

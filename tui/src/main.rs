@@ -2,7 +2,7 @@ mod app;
 mod settings;
 
 use clap::Parser;
-use std::path::PathBuf;
+use std::{num::NonZeroUsize, path::PathBuf};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -17,10 +17,14 @@ struct Args {
     /// Optional output directory (defaults to input {directory}/comically)
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// maximum number of comics processed at once
+    #[arg(short, long, default_value = "2")]
+    jobs: NonZeroUsize,
 }
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse();
 
-    app::run(args.directory, args.output)
+    app::run(args.directory, args.output, args.jobs)
 }

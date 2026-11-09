@@ -405,7 +405,6 @@ dependencies = [
  "comically-core",
  "imageproc",
  "rand 0.9.1",
- "rayon",
  "serde_json",
 ]
 

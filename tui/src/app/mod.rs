@@ -18,7 +18,7 @@ use config::{ConfigState, MangaFile, PreviewEvent};
 use error::ErrorInfo;
 use progress::ProgressState;
 use splash::SplashScreen;
-use std::{path::PathBuf, sync::mpsc, time::Duration};
+use std::{num::NonZeroUsize, path::PathBuf, sync::mpsc, time::Duration};
 use utils::panel;
 
 pub enum Event {
@@ -26,7 +26,11 @@ pub enum Event {
     Preview(PreviewEvent),
 }
 
-pub fn run(input_dir: Option<PathBuf>, output_dir: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(
+    input_dir: Option<PathBuf>,
+    output_dir: Option<PathBuf>,
+    jobs: NonZeroUsize,
+) -> anyhow::Result<()> {
     let input_dir =
         input_dir.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let output_dir = output_dir.unwrap_or_else(|| input_dir.join("comically"));
@@ -75,6 +79,7 @@ pub fn run(input_dir: Option<PathBuf>, output_dir: Option<PathBuf>) -> anyhow::R
         state,
         splash,
         output_dir,
+        jobs,
         tx,
         rx,
     };
@@ -86,6 +91,7 @@ struct App {
     state: AppState,
     splash: Option<SplashScreen>,
     output_dir: PathBuf,
+    jobs: NonZeroUsize,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
 }
@@ -212,9 +218,10 @@ impl App {
                 let _ = settings::save(&config);
                 self.state = AppState::Processing(ProgressState::new(&files));
                 let output = self.output_dir.clone();
+                let jobs = self.jobs;
                 let tx = self.tx.clone();
-                rayon::spawn(move || {
-                    process_files(files, config, output, |event| {
+                std::thread::spawn(move || {
+                    process_files(files, config, output, jobs, |event| {
                         let _ = tx.send(Event::Progress(event));
                     });
                 });
