@@ -91,11 +91,6 @@ pub const KEYBINDINGS: &[Keybinding] = &[
                 docs: "choose margin fill when image doesn't fill screen:\n\n• none: preserve original aspect ratio\n• black: fill empty space with black\n• white: fill empty space with white",
             },
             Keybinding {
-                key: "p",
-                action: "load preview",
-                docs: "load preview of selected file with current settings applied. updates when settings change. useful for testing before batch processing",
-            },
-            Keybinding {
                 key: "h",
                 action: "toggle help",
                 docs: "show or hide this help menu. press h or esc to close",

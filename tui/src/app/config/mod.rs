@@ -23,6 +23,7 @@ use comically_core::{
 use device_selector::DEVICE_PRESETS;
 use help::KEYBINDINGS;
 use image::DynamicImage;
+use rand::Rng;
 use std::{
     path::{Path, PathBuf},
     sync::mpsc,
@@ -88,6 +89,7 @@ const SETTINGS: [(&str, char, &[&str]); 6] = [
 pub struct PreviewState {
     pub loading: bool,
     generation: u64,
+    requested: Option<(usize, ComicConfig, usize)>,
     loaded: Option<LoadedPreview>,
     error: Option<String>,
 }
@@ -96,7 +98,6 @@ struct LoadedPreview {
     file: usize,
     page: usize,
     total_pages: usize,
-    config: ComicConfig,
     image: ImageHandle,
 }
 
@@ -109,7 +110,6 @@ struct PreviewData {
     file: usize,
     page: usize,
     total_pages: usize,
-    config: ComicConfig,
     image: ImageData,
 }
 
@@ -118,7 +118,7 @@ struct PreviewRequest {
     file: usize,
     path: PathBuf,
     config: ComicConfig,
-    page: Option<usize>,
+    page: usize,
 }
 
 impl ConfigState {
@@ -126,7 +126,7 @@ impl ConfigState {
         let (preview_tx, requests) = mpsc::channel::<PreviewRequest>();
         thread::spawn(move || {
             while let Ok(mut request) = requests.recv() {
-                for newer in requests.try_iter() {
+                while let Ok(newer) = requests.recv_timeout(Duration::from_millis(200)) {
                     request = newer;
                 }
                 let result = load_preview(&request.path, &request.config, request.page)
@@ -137,7 +137,6 @@ impl ConfigState {
                             file: request.file,
                             page,
                             total_pages,
-                            config: request.config,
                             image: ImageData::new(
                                 ImagePixels::Owned(pixels.into_raw().into_boxed_slice()),
                                 PixelFormat::Rgb8,
@@ -380,7 +379,16 @@ impl ConfigState {
                 .child()
                 .item(flex::item().grow())
                 .build(|mut ui: Ui<'_>| {
-                    if self.preview.loading {
+                    if self.preview.loading
+                        && self.preview.loaded.as_ref().is_none_or(|loaded| {
+                            loaded.file != self.selected
+                                || self
+                                    .preview
+                                    .requested
+                                    .as_ref()
+                                    .is_some_and(|(_, _, page)| *page != loaded.page)
+                        })
+                    {
                         let phase = ui.animate_loop(
                             Id::new("preview loading"),
                             Tween::new(Duration::from_millis(1400), Easing::LINEAR),
@@ -420,56 +428,36 @@ impl ConfigState {
                         }
                     }
                 });
-            let changed =
-                self.preview.loaded.as_ref().is_none_or(|loaded| {
-                    loaded.file != self.selected || loaded.config != self.config
-                });
-            if preview
-                .child()
-                .item(flex::item().height(Sizing::fixed(3)))
-                .build(|ui: Ui<'_>| {
-                    button(
-                        ui,
-                        "load preview [p]",
-                        changed && !self.preview.loading,
-                        Color::CYAN,
-                    )
-                })
-                && !blocked
-            {
-                self.handle_key(Key::Character('p'), false);
-            }
             let mut navigation = preview
                 .child()
                 .item(flex::item().height(Sizing::fixed(3)))
                 .layout(flex::row().gap(1).align(Align::Stretch));
+            let total_pages = self
+                .preview
+                .loaded
+                .as_ref()
+                .filter(|loaded| loaded.file == self.selected)
+                .map_or(0, |loaded| loaded.total_pages);
             for (label, direction) in [("◀ prev", -1), ("random", 0), ("next ▶", 1)] {
                 if navigation
                     .child()
                     .item(flex::item().width(Sizing::grow()))
-                    .build(|ui: Ui<'_>| {
-                        button(
-                            ui,
-                            label,
-                            !self.preview.loading && self.preview.loaded.is_some(),
-                            Color::CYAN,
-                        )
-                    })
+                    .build(|ui: Ui<'_>| button(ui, label, total_pages > 0, Color::CYAN))
                     && !blocked
                 {
                     let page = self
                         .preview
-                        .loaded
+                        .requested
                         .as_ref()
-                        .map(|loaded| loaded.page)
+                        .filter(|(file, _, _)| *file == self.selected)
+                        .map(|(_, _, page)| *page)
                         .unwrap_or(0);
-                    let file = self.preview.loaded.as_ref().unwrap().file;
                     self.request_preview(
-                        file,
+                        self.selected,
                         match direction {
-                            -1 => Some(page.saturating_sub(1)),
-                            1 => Some(page.saturating_add(1)),
-                            _ => None,
+                            -1 => page.saturating_sub(1),
+                            1 => page.saturating_add(1).min(total_pages - 1),
+                            _ => rand::rng().random_range(0..total_pages),
                         },
                     );
                 }
@@ -634,6 +622,18 @@ impl ConfigState {
                 self.modal = Some(modal);
             }
         }
+        let requested = self.preview.requested.as_ref();
+        if self.modal.is_none()
+            && self.files.get(self.selected).is_some()
+            && requested
+                .is_none_or(|(file, config, _)| *file != self.selected || config != &self.config)
+        {
+            let page = requested
+                .filter(|(file, _, _)| *file == self.selected)
+                .map_or(0, |(_, _, page)| *page);
+            self.request_preview(self.selected, page);
+            main.request_frame();
+        }
         start
     }
 
@@ -727,15 +727,6 @@ impl ConfigState {
                     self.adjust(field, key == Key::ArrowRight, fine);
                 }
             }
-            Key::Character('p') => {
-                let page = self
-                    .preview
-                    .loaded
-                    .as_ref()
-                    .filter(|loaded| loaded.file == self.selected)
-                    .map_or(0, |loaded| loaded.page);
-                self.request_preview(self.selected, Some(page));
-            }
             Key::Character('h') | Key::Character('d') => {
                 let kind = if key == Key::Character('h') {
                     ModalKind::Help
@@ -826,7 +817,7 @@ impl ConfigState {
         self.preview.loaded = None;
         self.preview.loading = false;
         self.preview.error = None;
-        self.request_preview(self.selected, Some(0));
+        self.request_preview(self.selected, 0);
         Ok(())
     }
 
@@ -923,11 +914,12 @@ impl ConfigState {
         }
     }
 
-    fn request_preview(&mut self, index: usize, page: Option<usize>) {
+    fn request_preview(&mut self, index: usize, page: usize) {
         if let Some((file, _)) = self.files.get(index) {
             self.preview.generation += 1;
             self.preview.loading = true;
             self.preview.error = None;
+            self.preview.requested = Some((index, self.config.clone(), page));
             let _ = self.preview_tx.send(PreviewRequest {
                 generation: self.preview.generation,
                 file: index,
@@ -945,11 +937,13 @@ impl ConfigState {
         self.preview.loading = false;
         match event.result {
             Ok(data) => {
+                if let Some((_, _, page)) = &mut self.preview.requested {
+                    *page = data.page;
+                }
                 self.preview.loaded = Some(LoadedPreview {
                     file: data.file,
                     page: data.page,
                     total_pages: data.total_pages,
-                    config: data.config,
                     image: context.renderer_mut().create_image(data.image),
                 })
             }
@@ -961,7 +955,7 @@ impl ConfigState {
 fn load_preview(
     path: &PathBuf,
     config: &ComicConfig,
-    page: Option<usize>,
+    page: usize,
 ) -> anyhow::Result<(DynamicImage, usize, usize)> {
     let mut images: Vec<_> = comic_archive::unarchive_comic_iter(path)?
         .filter_map(Result::ok)
@@ -969,13 +963,7 @@ fn load_preview(
     images.sort_by(|a, b| a.file_stem().cmp(b.file_stem()));
     anyhow::ensure!(!images.is_empty(), "no images in archive");
     let total = images.len();
-    let index = page.map_or_else(
-        || {
-            use rand::Rng;
-            rand::rng().random_range(0..total)
-        },
-        |index| index.min(total - 1),
-    );
+    let index = page.min(total - 1);
     let image = image::load_from_memory(&images.swap_remove(index).data)?;
     let processed = image_processor::process_image(image, config)
         .into_iter()
