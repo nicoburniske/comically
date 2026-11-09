@@ -7,7 +7,7 @@ use crate::settings;
 use anyhow::Context;
 use blit::{Animation, AnimationOptions, Easing, Id, Key, Tween};
 use blit_tui::{
-    atom::{Image, Tint},
+    atom::{Border, BorderStyle, Image, Tint},
     color::Color,
     image::{ImageData, ImageFit, ImageFormat as PixelFormat, ImageHandle, ImagePixels},
     interact,
@@ -81,8 +81,8 @@ const SETTINGS: [(&str, char, &[&str]); 6] = [
     ),
     ("auto crop", 'c', &["no", "yes"]),
     ("output format", 'f', &["AZW3/MOBI", "EPUB", "CBZ"]),
-    ("image format", 'i', &["JPEG", "PNG", "WebP"]),
     ("margin color", 'o', &["none", "black", "white"]),
+    ("image format", 'i', &["JPEG", "PNG", "WebP"]),
 ];
 
 #[derive(Default)]
@@ -250,10 +250,12 @@ impl ConfigState {
                                     .layout(flex::row().gap(1).align(Align::Stretch));
                                 for index in row * 2..row * 2 + 2 {
                                     let (label, key, options) = SETTINGS[index];
+                                    if key == 'i' && self.config.output_format == OutputFormat::Mobi
+                                    {
+                                        continue;
+                                    }
                                     let _ = controls.area(Id::new(("setting", key)));
                                     let value = options[self.setting_selection(index)];
-                                    let enabled = index != 4
-                                        || self.config.output_format != OutputFormat::Mobi;
                                     if controls
                                         .child()
                                         .id(Id::new(("setting", key)))
@@ -263,8 +265,10 @@ impl ConfigState {
                                                 ui,
                                                 label,
                                                 key,
-                                                format_args!("{value} ▾"),
-                                                enabled,
+                                                value,
+                                                self.modal.as_ref().is_some_and(|modal| {
+                                                    modal.kind == ModalKind::Setting(index)
+                                                }),
                                             )
                                         })
                                         && !blocked
@@ -336,7 +340,9 @@ impl ConfigState {
                                             self.config.device.dimensions.0,
                                             self.config.device.dimensions.1
                                         ),
-                                        true,
+                                        self.modal
+                                            .as_ref()
+                                            .is_some_and(|modal| modal.kind == ModalKind::Devices),
                                     )
                                 })
                                 && !blocked
@@ -486,7 +492,7 @@ impl ConfigState {
                     .map(|option| option.len())
                     .max()
                     .unwrap_or(0) as i32
-                    + 4)
+                    + 6)
                 .max(area.width)
                 .min(screen.width);
                 let height = (count as i32 + 2).min(screen.height);
@@ -535,7 +541,15 @@ impl ConfigState {
                 .width(absolute::Sizing::fixed(width))
                 .height(absolute::Sizing::fixed(height)),
             );
-            popup.insert(panel(title));
+            if dropdown {
+                popup.insert(
+                    Block::new()
+                        .background(Color::Reset)
+                        .border(Border::new(Color::Reset).style(BorderStyle::Rounded)),
+                );
+            } else {
+                popup.insert(panel(title));
+            }
             let mut content = popup
                 .child()
                 .item(flex::item().grow())
@@ -550,10 +564,12 @@ impl ConfigState {
                         .clip(BoundsClip)
                         .id(|_, index, _| Id::new(("modal row", index)))
                         .build(|mut ui: Ui<'_>, index| {
-                            if ui.interact(interact::press()).clicked {
+                            let press = ui.interact(interact::press());
+                            if press.clicked {
                                 modal.selected = index;
                                 confirm = dropdown;
                             }
+                            let selected = modal.selected == index;
                             match modal.kind {
                                 ModalKind::Help => {
                                     let binding = &KEYBINDINGS[index];
@@ -577,10 +593,27 @@ impl ConfigState {
                                     )));
                                 }
                                 ModalKind::Setting(setting) => {
-                                    ui.insert(Text::new(SETTINGS[setting].2[index]));
+                                    if selected {
+                                        ui.insert(Block::new().background(Color::CYAN));
+                                    } else if press.hovered {
+                                        ui.insert(Tint::new([255; 3], 24));
+                                    }
+                                    ui.insert(
+                                        Text::new(format_args!(
+                                            " {} {} ",
+                                            if self.setting_selection(setting) == index {
+                                                "●"
+                                            } else {
+                                                " "
+                                            },
+                                            SETTINGS[setting].2[index],
+                                        ))
+                                        .color(if selected { Color::BLACK } else { Color::Reset })
+                                        .options(TextOptions::new().max_lines(1)),
+                                    );
                                 }
                             }
-                            if modal.selected == index {
+                            if selected && !dropdown {
                                 ui.insert(SelectedRow);
                             }
                         }),
@@ -838,15 +871,15 @@ impl ConfigState {
                 OutputFormat::Epub => 1,
                 OutputFormat::Cbz => 2,
             },
-            4 => match self.config.image_format {
-                ImageFormat::Jpeg { .. } => 0,
-                ImageFormat::Png { .. } => 1,
-                ImageFormat::WebP { .. } => 2,
-            },
-            _ => match self.config.margin_color {
+            4 => match self.config.margin_color {
                 None => 0,
                 Some(0) => 1,
                 Some(_) => 2,
+            },
+            _ => match self.config.image_format {
+                ImageFormat::Jpeg { .. } => 0,
+                ImageFormat::Png { .. } => 1,
+                ImageFormat::WebP { .. } => 2,
             },
         }
     }
@@ -877,7 +910,8 @@ impl ConfigState {
                     self.config.image_format = ImageFormat::Jpeg { quality };
                 }
             }
-            4 => {
+            4 => self.config.margin_color = [None, Some(0), Some(255)][selected],
+            _ => {
                 self.config.image_format = match selected {
                     0 => ImageFormat::Jpeg { quality },
                     1 => ImageFormat::Png {
@@ -886,7 +920,6 @@ impl ConfigState {
                     _ => ImageFormat::WebP { quality },
                 }
             }
-            _ => self.config.margin_color = [None, Some(0), Some(255)][selected],
         }
     }
 

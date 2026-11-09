@@ -1,4 +1,4 @@
-use blit::{Atom, AtomCx, Constraints, PhysicalRect, Size};
+use blit::{Atom, AtomCx, Constraints, PhysicalRect, Sides, Size};
 use blit_tui::{
     atom::{Border, BorderStyle, Tint, TitlePosition},
     color::Color,
@@ -24,11 +24,7 @@ pub fn button<'a>(
 ) -> bool {
     let press = ui.interact(interact::press());
     let background = if enabled { color } else { Color::DARK_GRAY };
-    ui.insert(
-        Block::new()
-            .background(background)
-            .border(Border::new(background).style(BorderStyle::Rounded)),
-    );
+    ui.insert(Block::new().background(background));
     if enabled {
         if press.active {
             ui.insert(Tint::new([0; 3], 32));
@@ -59,7 +55,7 @@ pub fn control<'a>(
     label: &str,
     key: char,
     value: impl Into<TextSource<'a>>,
-    enabled: bool,
+    open: bool,
 ) -> bool {
     let mut column = ui.layout(flex::column().align(Align::Stretch));
     column
@@ -68,7 +64,31 @@ pub fn control<'a>(
     column
         .child()
         .item(flex::item().height(Sizing::fixed(3)))
-        .build(|ui: Ui<'_>| button(ui, value, enabled, Color::CYAN))
+        .build(|mut ui: Ui<'_>| {
+            let press = ui.interact(interact::press());
+            ui.insert(Block::new().background(Color::Reset));
+            ui.insert(Tint::new(
+                [128; 3],
+                if open || press.hovered { 160 } else { 128 },
+            ));
+            let mut row = ui.layout(
+                flex::row()
+                    .pad(Sides::xy(2, 1))
+                    .gap(1)
+                    .align(Align::Stretch),
+            );
+            row.child()
+                .item(flex::item().width(Sizing::grow()))
+                .insert(Text::new(value).options(TextOptions::new().max_lines(1)));
+            row.child()
+                .item(flex::item().width(Sizing::fixed(1)))
+                .insert(Text::new(if open { "▴" } else { "▾" }).color(if open {
+                    Color::CYAN
+                } else {
+                    Color::Reset
+                }));
+            press.clicked
+        })
 }
 
 pub fn adjuster(
