@@ -14,7 +14,7 @@ use blit_tui::{
     layout::{absolute, flex, Align, Sizing},
     text::{HorizontalAlign, Span, TextAttributes, TextOptions, TextWrap, VerticalAlign},
     widget::{Block, ScrollArea, ScrollState, Text, UniformList},
-    BoundsClip, TuiContext, Ui,
+    BoundsClip, TuiContext, Ui, WakeHandle,
 };
 use comically_core::{
     comic_archive, image_processor, ComicConfig, ImageFormat, OutputFormat, PngCompression,
@@ -35,7 +35,7 @@ pub struct ConfigState {
     pub files: Vec<(MangaFile, bool)>,
     pub selected: usize,
     pub config: ComicConfig,
-    pub preview: PreviewState,
+    preview: PreviewState,
     selected_field: Option<Field>,
     pub modal: Option<Modal>,
     file_scroll: ScrollState,
@@ -86,8 +86,8 @@ const SETTINGS: [(&str, char, &[&str]); 6] = [
 ];
 
 #[derive(Default)]
-pub struct PreviewState {
-    pub loading: bool,
+struct PreviewState {
+    loading: bool,
     generation: u64,
     requested: Option<(usize, ComicConfig, usize)>,
     loaded: Option<LoadedPreview>,
@@ -122,7 +122,11 @@ struct PreviewRequest {
 }
 
 impl ConfigState {
-    pub fn new(input_dir: &Path, event_tx: mpsc::Sender<Event>) -> anyhow::Result<Self> {
+    pub fn new(
+        input_dir: &Path,
+        event_tx: mpsc::Sender<Event>,
+        wake: WakeHandle,
+    ) -> anyhow::Result<Self> {
         let (preview_tx, requests) = mpsc::channel::<PreviewRequest>();
         thread::spawn(move || {
             while let Ok(mut request) = requests.recv() {
@@ -155,6 +159,7 @@ impl ConfigState {
                 {
                     break;
                 }
+                wake.wake();
             }
         });
         let mut state = Self {
@@ -616,9 +621,7 @@ impl ConfigState {
                     ModalKind::Help => {}
                 }
             }
-            if confirm || close {
-                main.request_frame();
-            } else {
+            if !confirm && !close {
                 self.modal = Some(modal);
             }
         }
@@ -632,7 +635,6 @@ impl ConfigState {
                 .filter(|(file, _, _)| *file == self.selected)
                 .map_or(0, |(_, _, page)| *page);
             self.request_preview(self.selected, page);
-            main.request_frame();
         }
         start
     }

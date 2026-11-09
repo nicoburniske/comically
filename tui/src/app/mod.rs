@@ -13,14 +13,14 @@ use blit_tui::{
     layout::{flex, Align, Sizing},
     text::{HorizontalAlign, Span, TextAttributes, TextOptions, VerticalAlign},
     widget::{Block, Text},
-    Ui,
+    Session, TuiContext, Ui, WakeHandle,
 };
 use comically_core::{process_file, ProgressEvent};
 use config::{ConfigState, PreviewEvent};
 use error::ErrorInfo;
 use progress::{ComicState, ProgressState, Status};
 use splash::SplashScreen;
-use std::{num::NonZeroUsize, path::PathBuf, sync::mpsc, time::Duration};
+use std::{num::NonZeroUsize, path::PathBuf, sync::mpsc};
 
 pub enum Event {
     Progress(ProgressEvent),
@@ -37,8 +37,11 @@ pub fn run(
     let output_dir = output_dir.unwrap_or_else(|| input_dir.join("comically"));
     std::fs::create_dir_all(&output_dir)?;
     let (tx, rx) = mpsc::channel();
+    let mut context = TuiContext::default();
+    let mut session = Session::new()?;
+    let wake = session.wake_handle();
     let mut app = App {
-        config: ConfigState::new(&input_dir, tx.clone())?,
+        config: ConfigState::new(&input_dir, tx.clone(), wake.clone())?,
         progress: ProgressState::new(),
         view: View::Prepare,
         error: None,
@@ -48,8 +51,9 @@ pub fn run(
         jobs,
         tx,
         rx,
+        wake,
     };
-    blit_tui::run(|ui| app.show(ui))?;
+    while session.pump(&mut context, |ui| app.show(ui))? {}
     Ok(())
 }
 
@@ -64,6 +68,7 @@ struct App {
     jobs: NonZeroUsize,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
+    wake: WakeHandle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,10 +99,6 @@ impl App {
         if matches!(key, Some((Key::Character('q'), _))) {
             ui.context_mut().quit();
             return;
-        }
-        let (running, waiting) = self.progress.counts();
-        if self.config.preview.loading || running + waiting > 0 {
-            ui.timer_loop(Id::new("updates"), Duration::from_millis(100));
         }
         let mut ui = ui.layout(flex::column().align(Align::Stretch));
         if let Some(splash) = &mut self.splash {
@@ -156,7 +157,6 @@ impl App {
                             if press.clicked && self.config.modal.is_none() {
                                 self.view = view;
                                 self.error = None;
-                                ui.request_frame();
                             }
                             let selected = self.view == view;
                             let mut tab = ui.layout(flex::column().align(Align::Stretch));
@@ -255,7 +255,6 @@ impl App {
             }
             let _ = settings::save(config);
             self.view = View::Progress;
-            ui.request_frame();
         }
         let mut available = self.jobs.get().saturating_sub(self.progress.counts().0);
         for id in 0..self.progress.comics.len() {
@@ -286,12 +285,13 @@ impl App {
             available -= 1;
             let output = self.output_dir.clone();
             let tx = self.tx.clone();
+            let wake = self.wake.clone();
             std::thread::spawn(move || {
                 process_file(id, file, &config, &output, |event| {
                     let _ = tx.send(Event::Progress(event));
+                    wake.wake();
                 });
             });
-            ui.request_frame();
         }
     }
 }

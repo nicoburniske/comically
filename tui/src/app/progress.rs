@@ -86,7 +86,7 @@ impl ProgressState {
                             .item(flex::item().width(Sizing::grow()))
                             .build(|ui: Ui<'_>| match &comic.status {
                                 Status::Waiting => {
-                                    gauge(ui, 0.0, format_args!("waiting"), Color::DARK_GRAY)
+                                    gauge(ui, 0.0, format_args!("waiting"), Color::Reset)
                                 }
                                 Status::Processing { total: 0, .. } => {
                                     gauge(ui, 0.0, format_args!("opening archive"), Color::MAGENTA)
