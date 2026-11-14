@@ -44,11 +44,14 @@ pub struct ConfigState {
     file_scroll: ScrollState,
     settings_scroll: ScrollState,
     preview_tx: mpsc::Sender<PreviewRequest>,
+    // anchor of the vim style visual range, the cursor is the other end
+    visual: Option<usize>,
 }
 
 pub struct MangaFile {
     pub archive_path: PathBuf,
     pub name: String,
+    failed: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -106,11 +109,12 @@ struct LoadedPreview {
 
 pub struct PreviewEvent {
     generation: u64,
+    file: usize,
+    path: PathBuf,
     result: Result<PreviewData, String>,
 }
 
 struct PreviewData {
-    file: usize,
     page: usize,
     total_pages: usize,
     image: ImageData,
@@ -141,7 +145,6 @@ impl ConfigState {
                         let pixels = image.into_rgb8();
                         let (width, height) = pixels.dimensions();
                         PreviewData {
-                            file: request.file,
                             page,
                             total_pages,
                             image: ImageData::new(
@@ -156,6 +159,8 @@ impl ConfigState {
                 if event_tx
                     .send(Event::Preview(PreviewEvent {
                         generation: request.generation,
+                        file: request.file,
+                        path: request.path,
                         result,
                     }))
                     .is_err()
@@ -175,6 +180,7 @@ impl ConfigState {
             file_scroll: ScrollState::new(),
             settings_scroll: ScrollState::new(),
             preview_tx,
+            visual: None,
         };
         state.refresh(input_dir)?;
         Ok(state)
@@ -192,10 +198,32 @@ impl ConfigState {
                 .layout(flex::column().align(Align::Stretch));
             files.insert(panel("files"));
             files.insert(Pad::new(1));
-            files.child().insert(
-                Text::new(format_args!("{count}/{} selected", self.files.len()))
-                    .color(Color::YELLOW),
-            );
+            // vim style mode badge so visual mode reads at a glance
+            let (badge, color, amount, hint) = match self.visual {
+                Some(anchor) => (
+                    " VISUAL ",
+                    Color::CYAN,
+                    format!(" {} in range", anchor.abs_diff(self.selected) + 1),
+                    "  space toggle  esc cancel",
+                ),
+                None => (
+                    " FILES ",
+                    Color::YELLOW,
+                    format!(" {count}/{} selected", self.files.len()),
+                    "",
+                ),
+            };
+            let spans = [
+                Span::new(badge)
+                    .color(Color::BLACK)
+                    .background(color)
+                    .attributes(TextAttributes::BOLD),
+                Span::new(&amount).color(color),
+                Span::new(hint).attributes(TextAttributes::DIM),
+            ];
+            files
+                .child()
+                .insert(Text::rich(&spans).options(TextOptions::new().max_lines(1)));
             if self.files.is_empty() {
                 files
                     .child()
@@ -212,28 +240,39 @@ impl ConfigState {
                         .build_scrollbar(
                             |mut ui: Ui<'_>, index| {
                                 let press = ui.interact(interact::press());
+                                // in visual mode a click extends the range instead of toggling
                                 if !blocked && press.clicked {
                                     self.selected = index;
-                                    self.files[index].1 = !self.files[index].1;
                                     self.selected_field = None;
+                                    if self.visual.is_none() {
+                                        self.files[index].1 = !self.files[index].1;
+                                    }
                                 }
                                 let (file, checked) = &self.files[index];
                                 let selected = index == self.selected;
                                 if selected {
                                     ui.insert(SelectedRow);
+                                } else if self.visual.is_some_and(|anchor| {
+                                    (anchor.min(self.selected)..=anchor.max(self.selected))
+                                        .contains(&index)
+                                }) {
+                                    ui.insert(Block::new().background(Color::DARK_GRAY));
                                 }
-                                ui.insert(
-                                    Text::new(format_args!(
-                                        "{} {}",
-                                        if *checked { "[✓]" } else { "[ ]" },
-                                        file.name
-                                    ))
-                                    .attributes(if selected {
-                                        TextAttributes::INVERSE
-                                    } else {
-                                        TextAttributes::NONE
-                                    }),
-                                );
+                                let color = if file.failed {
+                                    Color::RED
+                                } else {
+                                    Color::Reset
+                                };
+                                let spans = [
+                                    Span::new(if *checked { "[✓] " } else { "[ ] " }),
+                                    Span::new(if file.failed { "✗ " } else { "" }).color(color),
+                                    Span::new(&file.name).color(color),
+                                ];
+                                ui.insert(Text::rich(&spans).attributes(if selected {
+                                    TextAttributes::INVERSE
+                                } else {
+                                    TextAttributes::NONE
+                                }));
                             },
                             |mut ui: Ui<'_>| {
                                 ui.insert(Block::new().background(Color::Reset));
@@ -703,7 +742,7 @@ impl ConfigState {
         start
     }
 
-    pub fn handle_key(&mut self, key: Key, fine: bool) -> bool {
+    pub fn handle_key(&mut self, key: Key, shift: bool) -> bool {
         if let Some(mut modal) = self.modal.take() {
             let count = match modal.kind {
                 ModalKind::Help => KEYBINDINGS.len(),
@@ -755,7 +794,22 @@ impl ConfigState {
         }
         match key {
             Key::Enter => return self.files.iter().any(|(_, checked)| *checked),
+            Key::Escape if self.visual.is_some() => self.visual = None,
             Key::Escape => self.selected_field = None,
+            Key::Character('v') => {
+                self.visual = match self.visual {
+                    None if !self.files.is_empty() => Some(self.selected),
+                    _ => None,
+                }
+            }
+            Key::Character(' ') if self.visual.is_some() => {
+                let anchor = self.visual.take().unwrap_or(self.selected);
+                let range = &mut self.files[anchor.min(self.selected)..=anchor.max(self.selected)];
+                let checked = !range.iter().all(|(_, checked)| *checked);
+                for file in range {
+                    file.1 = checked;
+                }
+            }
             Key::ArrowUp | Key::Character('k') => self.selected = self.selected.saturating_sub(1),
             Key::ArrowDown | Key::Character('j') => {
                 self.selected = (self.selected + 1).min(self.files.len().saturating_sub(1))
@@ -790,7 +844,7 @@ impl ConfigState {
             Key::Character('g') => self.selected_field = Some(Field::Gamma),
             Key::ArrowLeft | Key::ArrowRight => {
                 if let Some(field) = self.selected_field {
-                    self.adjust(field, key == Key::ArrowRight, fine);
+                    self.adjust(field, key == Key::ArrowRight, shift);
                 }
             }
             Key::Character('h') | Key::Character('d') => {
@@ -850,11 +904,11 @@ impl ConfigState {
                             .any(|supported| extension.eq_ignore_ascii_case(supported))
                     })
             {
-                let checked = self
+                let previous = self
                     .files
                     .iter()
-                    .find(|(file, _)| file.archive_path == path)
-                    .is_none_or(|(_, checked)| *checked);
+                    .find(|(file, _)| file.archive_path == path);
+                let checked = previous.is_none_or(|(_, checked)| *checked);
                 files.push((
                     MangaFile {
                         name: path
@@ -862,6 +916,7 @@ impl ConfigState {
                             .unwrap_or_default()
                             .to_string_lossy()
                             .into_owned(),
+                        failed: previous.is_some_and(|(file, _)| file.failed),
                         archive_path: path,
                     },
                     checked,
@@ -879,6 +934,7 @@ impl ConfigState {
             })
             .unwrap_or(0);
         self.files = files;
+        self.visual = None;
         self.preview.generation += 1;
         self.preview.loaded = None;
         self.preview.loading = false;
@@ -997,6 +1053,14 @@ impl ConfigState {
     }
 
     pub fn handle_preview(&mut self, event: PreviewEvent, context: &mut TuiContext) {
+        // stale results still describe their file, matched by path since refresh reorders
+        if let Some((file, _)) = self
+            .files
+            .iter_mut()
+            .find(|(file, _)| file.archive_path == event.path)
+        {
+            file.failed = event.result.is_err();
+        }
         if event.generation != self.preview.generation {
             return;
         }
@@ -1007,7 +1071,7 @@ impl ConfigState {
                     *page = data.page;
                 }
                 self.preview.loaded = Some(LoadedPreview {
-                    file: data.file,
+                    file: event.file,
                     page: data.page,
                     total_pages: data.total_pages,
                     image: context.renderer.create_image(data.image),

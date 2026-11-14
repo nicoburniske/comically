@@ -11,6 +11,11 @@ pub const KEYBINDINGS: &[Keybinding] = &[
                 docs: "move through files or the open menu. arrow keys or vim-style navigation both work. use enter to confirm a menu choice and esc to cancel",
             },
             Keybinding {
+                key: "v",
+                action: "visual select",
+                docs: "start a range at the focused file like vim visual mode. move up or down or click a file to extend it, then press space to toggle the whole range and leave visual mode. if every file in the range is checked they all get unchecked, otherwise they all get checked. press v or esc to leave without changes",
+            },
+            Keybinding {
                 key: "space",
                 action: "toggle file selection",
                 docs: "select or deselect the current focused file in the left pane. selected files show [✓] and will be processed when you press enter",

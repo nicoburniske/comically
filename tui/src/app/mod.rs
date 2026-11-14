@@ -115,13 +115,13 @@ impl App {
             }
         }
         let mut start = false;
-        if let Some((key, fine)) = key {
+        if let Some((key, shift)) = key {
             if self.error.is_some() {
                 if matches!(key, Key::Escape | Key::Enter) {
                     self.error = None;
                 }
             } else if self.config.modal.is_some() {
-                start = self.config.handle_key(key, fine);
+                start = self.config.handle_key(key, shift);
             } else {
                 match key {
                     Key::Tab => {
@@ -137,7 +137,7 @@ impl App {
                         }
                     }
                     _ => match self.view {
-                        View::Prepare => start = self.config.handle_key(key, fine),
+                        View::Prepare => start = self.config.handle_key(key, shift),
                         View::Progress => self.progress.handle_key(key),
                     },
                 }
@@ -230,7 +230,7 @@ impl App {
             "esc: back  q: quit"
         } else {
             match self.view {
-                View::Prepare => "↑/↓: navigate  space: toggle  enter: process  ←/→: adjust  r: refresh  h: help  tab/shift+tab: views  q: quit",
+                View::Prepare => "↑/↓: move  v: visual  space: toggle  a: all  enter: process  ←/→: adjust  r: refresh  h: help  tab: views  q: quit",
                 View::Progress => "↑/↓/j/k: scroll  r: retry failed  tab/shift+tab: views  esc: prepare  q: quit",
             }
         };
