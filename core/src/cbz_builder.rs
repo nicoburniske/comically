@@ -1,30 +1,30 @@
 use anyhow::{Context, Result};
 use std::fs::File;
+use std::io::{self, BufWriter, Write};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
 use crate::comic::Comic;
 
 pub fn build_cbz(comic: &Comic, page_done: impl Fn()) -> Result<()> {
-    let output_path = comic.output_path();
-    let file = File::create(&output_path)?;
-    let mut zip = ZipWriter::new(file);
+    comic.write_output(|file| {
+        let mut zip = ZipWriter::new(BufWriter::new(file));
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
 
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        // Add images in order
+        for image in comic.processed_files.iter() {
+            let file_name = image.path.file_name().unwrap().to_string_lossy();
+            zip.start_file(file_name, options)?;
+            let mut image_file = File::open(&image.path)
+                .with_context(|| format!("Failed to read image: {:?}", image.path))?;
+            io::copy(&mut image_file, &mut zip)?;
+            page_done();
+        }
 
-    // Add images in order
-    for image in comic.processed_files.iter() {
-        let file_name = image.path.file_name().unwrap().to_string_lossy();
-        zip.start_file(file_name, options)?;
-        let image_data = std::fs::read(&image.path)
-            .with_context(|| format!("Failed to read image: {:?}", image.path))?;
-        std::io::Write::write_all(&mut zip, &image_data)?;
-        page_done();
-    }
+        // TODO: Add ComicInfo.xml if we have metadata
 
-    // TODO: Add ComicInfo.xml if we have metadata
-
-    zip.finish()?;
-
-    Ok(())
+        zip.finish()?.flush()?;
+        Ok(())
+    })
 }

@@ -1,3 +1,4 @@
+use anyhow::Context;
 use std::{borrow::Cow, path::PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -159,10 +160,6 @@ impl Comic {
         self.temp_dir.path().join("EPUB")
     }
 
-    pub fn epub_file(&self) -> PathBuf {
-        self.epub_dir().join("book.epub")
-    }
-
     pub fn output_path(&self) -> PathBuf {
         let filename = self.input.file_stem().unwrap().to_string_lossy();
 
@@ -174,6 +171,25 @@ impl Comic {
 
         // don't use .with_extension() bc it replaces everything after the first dot
         self.output_dir.join(format!("{}.{}", filename, extension))
+    }
+
+    /// writes to a hidden file beside the output and persists it once complete so a failed build
+    /// never leaves a broken book under the real name
+    pub fn write_output(
+        &self,
+        write: impl FnOnce(&mut std::fs::File) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut builder = tempfile::Builder::new();
+        // temp files default to owner only but outputs should be readable like any other file
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o644));
+        let mut temporary = builder.tempfile_in(&self.output_dir)?;
+        write(temporary.as_file_mut())?;
+        let output = self.output_path();
+        temporary
+            .persist(&output)
+            .with_context(|| format!("Cannot save {}", output.display()))?;
+        Ok(())
     }
 }
 

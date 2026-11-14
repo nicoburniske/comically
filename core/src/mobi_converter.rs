@@ -431,10 +431,8 @@ pub fn create_mobi(comic: &Comic, page_done: impl Fn() + Sync) -> Result<()> {
         };
     }
     ensure!(offset <= u64::from(u32::MAX), "MOBI exceeds 4 GiB");
-    let output = comic.output_path();
-    let mut temporary = tempfile::NamedTempFile::new_in(&comic.output_dir)?;
-    {
-        let mut writer = BufWriter::new(temporary.as_file_mut());
+    comic.write_output(|file| {
+        let mut writer = BufWriter::new(file);
         writer.write_all(&header)?;
         for record in records {
             match record {
@@ -461,11 +459,8 @@ pub fn create_mobi(comic: &Comic, page_done: impl Fn() + Sync) -> Result<()> {
             }
         }
         writer.flush()?;
-    }
-    temporary
-        .persist(&output)
-        .with_context(|| format!("Cannot save MOBI to {}", output.display()))?;
-    Ok(())
+        Ok(())
+    })
 }
 
 enum Record {

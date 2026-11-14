@@ -198,13 +198,10 @@ impl App {
                     .child()
                     .item(flex::item().width(Sizing::grow()))
                     .insert(
-                        Text::rich(&[
-                            Span::new("CO"),
-                            Span::new("MI").color(Color::BLUE),
-                            Span::new("CA").color(Color::CYAN),
-                            Span::new("LL").color(Color::YELLOW),
-                            Span::new("Y").color(Color::MAGENTA),
-                        ])
+                        // solid badge like the panel headers, cyan to match the active tab
+                        Text::rich(&[Span::new(" comically ")
+                            .color(Color::BLACK)
+                            .background(Color::CYAN)])
                         .attributes(TextAttributes::BOLD)
                         .options(
                             TextOptions::new()

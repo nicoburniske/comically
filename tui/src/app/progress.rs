@@ -32,7 +32,7 @@ pub enum Status {
     Waiting,
     Processing { processed: usize, total: usize },
     Packaging { packaged: usize, total: usize },
-    Finished(anyhow::Result<(Duration, Duration)>),
+    Finished(anyhow::Result<(Duration, Duration, usize)>),
 }
 
 impl ProgressState {
@@ -114,7 +114,7 @@ impl ProgressState {
                                     ),
                                     Color::YELLOW,
                                 ),
-                                Status::Finished(Ok((processing, packaging))) => gauge(
+                                Status::Finished(Ok((processing, packaging, 0))) => gauge(
                                     ui,
                                     1.0,
                                     format_args!(
@@ -122,6 +122,16 @@ impl ProgressState {
                                         (*processing + *packaging).as_secs_f64()
                                     ),
                                     Color::GREEN,
+                                ),
+                                Status::Finished(Ok((processing, packaging, damaged))) => gauge(
+                                    ui,
+                                    1.0,
+                                    format_args!(
+                                        "{:.1}s · skipped {damaged} damaged page{}",
+                                        (*processing + *packaging).as_secs_f64(),
+                                        if *damaged == 1 { "" } else { "s" }
+                                    ),
+                                    Color::YELLOW,
                                 ),
                                 Status::Finished(Err(error)) => {
                                     gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)

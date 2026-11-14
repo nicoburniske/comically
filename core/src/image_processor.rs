@@ -5,7 +5,10 @@ use image::{
     Pixel, SubImage,
 };
 use rayon::iter::{ParallelBridge, ParallelIterator};
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 use webp::WebPMemory;
 
 use crate::comic::{ComicConfig, ImageFormat, PngCompression, ProcessedImage, SplitStrategy};
@@ -16,14 +19,18 @@ pub fn process_archive_images(
     config: &ComicConfig,
     output_dir: &Path,
     progress: impl Fn() + Sync,
-) -> Result<Vec<ProcessedImage>> {
+) -> Result<(Vec<ProcessedImage>, usize)> {
+    let damaged = AtomicUsize::new(0);
     let mut images = archive
         .par_bridge()
         .try_fold(Vec::new, |mut images, entry| -> Result<_> {
-            let archive_file = entry?;
-            let img = load_from_memory(&archive_file.data).with_context(|| {
-                format!("Failed to decode {}", archive_file.file_name.display())
-            })?;
+            // a page that cannot be read or decoded is skipped so one bad page keeps the volume
+            let decoded = entry.and_then(|file| Ok((load_from_memory(&file.data)?, file)));
+            let Ok((img, archive_file)) = decoded else {
+                damaged.fetch_add(1, Ordering::Relaxed);
+                progress();
+                return Ok(images);
+            };
             for (index, img) in process_image(img, config).into_iter().enumerate() {
                 let file = archive_file.parent().display();
                 let stem = archive_file.file_stem().to_string_lossy();
@@ -46,7 +53,7 @@ pub fn process_archive_images(
     images.dedup_by(|a, b| a.path == b.path);
     anyhow::ensure!(!images.is_empty(), "No images found in archive");
 
-    Ok(images)
+    Ok((images, damaged.into_inner()))
 }
 
 /// Process a single image file with Kindle-optimized transformations

@@ -35,7 +35,6 @@ fn dual_comic_preserves_pages_metadata_and_hd() -> Result<()> {
         dimensions: (640, 960),
     });
     create_mobi(&comic, || {})?;
-    assert!(!comic.epub_file().exists());
     let data = fs::read(comic.output_path())?;
     assert_eq!(&data[60..68], b"BOOKMOBI");
     let word = |bytes: &[u8], at: usize| {

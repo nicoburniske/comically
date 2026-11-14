@@ -3,7 +3,7 @@ use crate::{
     comic::{Comic, ComicConfig, OutputFormat},
     comic_archive, epub_builder, image_processor, mobi_converter,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use std::{
     num::NonZeroUsize,
     path::{Path, PathBuf},
@@ -29,7 +29,8 @@ pub enum ProgressEvent {
     },
     Finished {
         id: usize,
-        result: Result<(Duration, Duration)>,
+        /// processing time, packaging time, and how many damaged pages were skipped
+        result: Result<(Duration, Duration, usize)>,
     },
 }
 
@@ -71,12 +72,13 @@ pub fn process_file(
             total_images: archive_iter.num_images(),
         });
         let start = Instant::now();
-        comic.processed_files = image_processor::process_archive_images(
+        let (processed_files, damaged) = image_processor::process_archive_images(
             archive_iter,
             config,
             comic.processed_dir(),
             || progress(ProgressEvent::ImageProcessed { id }),
         )?;
+        comic.processed_files = processed_files;
         let processing = start.elapsed();
         progress(ProgressEvent::Packaging {
             id,
@@ -86,15 +88,10 @@ pub fn process_file(
         let page_done = || progress(ProgressEvent::ImagePackaged { id });
         match config.output_format {
             OutputFormat::Cbz => cbz_builder::build_cbz(&comic, page_done)?,
-            OutputFormat::Epub => {
-                epub_builder::build_epub(&comic, page_done)?;
-                let output_path = comic.output_path();
-                std::fs::rename(comic.epub_file(), &output_path)
-                    .with_context(|| format!("Failed to move EPUB to output: {:?}", output_path))?;
-            }
+            OutputFormat::Epub => epub_builder::build_epub(&comic, page_done)?,
             OutputFormat::Mobi => mobi_converter::create_mobi(&comic, page_done)?,
         }
-        Ok((processing, start.elapsed()))
+        Ok((processing, start.elapsed(), damaged))
     })();
     progress(ProgressEvent::Finished { id, result });
 }

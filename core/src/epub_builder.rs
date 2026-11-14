@@ -46,11 +46,7 @@ pub fn build_epub(comic: &Comic, page_done: impl Fn()) -> Result<()> {
     // Create content.opf
     create_content_opf(comic, &oebps_dir, &cover_html_path, &html_files, &image_map)?;
 
-    // Package as EPUB
-    let epub_path = comic.epub_file();
-    create_epub_file(&epub_dir, &epub_path, &image_map, page_done)?;
-
-    Ok(())
+    comic.write_output(|file| create_epub_file(&epub_dir, file, &image_map, page_done))
 }
 
 /// Creates the mimetype file (must be first in the EPUB and not compressed)
@@ -353,11 +349,10 @@ fn create_content_opf(
 /// Creates the EPUB file by zipping the directory structure
 fn create_epub_file(
     epub_dir: &Path,
-    output_path: &Path,
+    file: &mut File,
     image_map: &[(ProcessedImage, String)],
     page_done: impl Fn(),
 ) -> Result<()> {
-    let file = File::create(output_path)?;
     let writer = BufWriter::new(file);
     let mut zip = ZipWriter::new(writer);
 
@@ -375,8 +370,8 @@ fn create_epub_file(
     for entry in WalkDir::new(epub_dir).into_iter().filter_map(|e| e.ok()) {
         let path = entry.path();
 
-        // Skip the mimetype file (already added) and the output file
-        if path == mimetype_path || path == output_path {
+        // Skip the mimetype file (already added)
+        if path == mimetype_path {
             continue;
         }
 
@@ -403,6 +398,6 @@ fn create_epub_file(
         page_done();
     }
 
-    zip.finish()?;
+    zip.finish()?.flush()?;
     Ok(())
 }

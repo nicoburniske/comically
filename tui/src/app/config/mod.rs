@@ -432,12 +432,19 @@ impl ConfigState {
             preview.insert(panel("preview"));
             preview.insert(Pad::new(1));
             if let Some(loaded) = &self.preview.loaded {
-                preview.child().insert(Text::new(format_args!(
-                    "{}\npage {} of {}",
-                    self.files[loaded.file].0.name,
-                    loaded.page + 1,
-                    loaded.total_pages
-                )));
+                // page badge mirrors the files header
+                let page = format!(" {}/{} ", loaded.page + 1, loaded.total_pages);
+                let spans = [
+                    Span::new(&page)
+                        .color(Color::BLACK)
+                        .background(Color::CYAN)
+                        .attributes(TextAttributes::BOLD),
+                    Span::new(" "),
+                    Span::new(&self.files[loaded.file].0.name).attributes(TextAttributes::BOLD),
+                ];
+                preview
+                    .child()
+                    .insert(Text::rich(&spans).options(TextOptions::new().max_lines(1)));
             }
             preview
                 .child()
