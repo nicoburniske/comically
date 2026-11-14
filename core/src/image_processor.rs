@@ -1,8 +1,7 @@
 use anyhow::{Context, Result};
 use image::{
-    imageops::{self, FilterType},
-    load_from_memory, ColorType, DynamicImage, GenericImageView, GrayImage, ImageBuffer, Luma,
-    Pixel, SubImage,
+    imageops, load_from_memory, ColorType, DynamicImage, GenericImageView, GrayImage, Luma,
+    SubImage,
 };
 use rayon::iter::{ParallelBridge, ParallelIterator};
 use std::{
@@ -13,6 +12,10 @@ use webp::WebPMemory;
 
 use crate::comic::{ComicConfig, ImageFormat, PngCompression, ProcessedImage, SplitStrategy};
 use crate::comic_archive::ArchiveFile;
+use fast_image_resize as fir;
+
+/// x, y, width, height of a region within an image
+type Rect = (u32, u32, u32, u32);
 
 pub fn process_archive_images(
     archive: impl Iterator<Item = anyhow::Result<ArchiveFile>> + Send,
@@ -59,47 +62,42 @@ pub fn process_archive_images(
 /// Process a single image file with Kindle-optimized transformations
 pub fn process_image(img: DynamicImage, config: &ComicConfig) -> Vec<DynamicImage> {
     let img = transform(img.into_luma8(), config.brightness, config.gamma);
+    let (width, height) = img.dimensions();
+    // regions are rects on the one buffer so the resizer reads them without copying
+    let page = config.auto_crop.then(|| auto_crop(&img)).flatten().map_or(
+        (0, 0, width, height),
+        |cropped| {
+            let (x, y) = cropped.offsets();
+            let (width, height) = cropped.dimensions();
+            (x, y, width, height)
+        },
+    );
 
-    let gray_images = if config.auto_crop {
-        if let Some(cropped) = auto_crop(&img) {
-            process_image_view(&*cropped, config)
-        } else {
-            process_image_view(&img, config)
-        }
-    } else {
-        process_image_view(&img, config)
-    };
-
-    // Convert GrayImage to DynamicImage
-    gray_images
+    process_page(&img, page, config)
         .into_iter()
         .map(DynamicImage::ImageLuma8)
         .collect()
 }
 
-fn process_image_view<I>(img: &I, c: &ComicConfig) -> Vec<GrayImage>
-where
-    I: GenericImageView<Pixel = Luma<u8>> + Send + Sync,
-{
+fn process_page(img: &GrayImage, page: Rect, c: &ComicConfig) -> Vec<GrayImage> {
     let target = c.device_dimensions();
-    let (width, height) = img.dimensions();
+    let (x, y, width, height) = page;
     let is_double_page = width > height;
+    let left = (x, y, width / 2, height);
+    let right = (x + width / 2, y, width / 2, height);
 
-    let margin = c.margin_color.map(|color| Luma([color]));
+    let margin = c.margin_color;
 
     match c.split {
         SplitStrategy::None => {
             // Just resize, no splitting or rotation
-            vec![resize_image(img, target, margin)]
+            vec![resize_image(img, page, target, margin)]
         }
         SplitStrategy::Split => {
             if is_double_page {
-                // Split double pages
-                let (left, right) = split_double_pages(img);
-
                 let (left_resized, right_resized) = rayon::join(
-                    || resize_image(&*left, target, margin),
-                    || resize_image(&*right, target, margin),
+                    || resize_image(img, left, target, margin),
+                    || resize_image(img, right, target, margin),
                 );
 
                 // Determine order based on right_to_left setting
@@ -111,35 +109,49 @@ where
 
                 vec![first, second]
             } else {
-                vec![resize_image(img, target, margin)]
+                vec![resize_image(img, page, target, margin)]
             }
         }
         SplitStrategy::Rotate => {
             if is_double_page {
-                let rotated = rotate_image_90(img, c.right_to_left);
-                vec![resize_image(&rotated, target, margin)]
+                let rotated = rotate_image_90(
+                    &*imageops::crop_imm(img, x, y, width, height),
+                    c.right_to_left,
+                );
+                vec![resize_image(
+                    &rotated,
+                    (0, 0, height, width),
+                    target,
+                    margin,
+                )]
             } else {
-                vec![resize_image(img, target, margin)]
+                vec![resize_image(img, page, target, margin)]
             }
         }
         SplitStrategy::RotateAndSplit => {
             if is_double_page {
-                let (left, right) = split_double_pages(img);
-
                 let mut rotated_resized = None;
                 let mut left_resized = None;
                 let mut right_resized = None;
 
                 rayon::scope(|s| {
                     s.spawn(|_| {
-                        let rotated = rotate_image_90(img, c.right_to_left);
-                        rotated_resized = Some(resize_image(&rotated, target, margin));
+                        let rotated = rotate_image_90(
+                            &*imageops::crop_imm(img, x, y, width, height),
+                            c.right_to_left,
+                        );
+                        rotated_resized = Some(resize_image(
+                            &rotated,
+                            (0, 0, height, width),
+                            target,
+                            margin,
+                        ));
                     });
                     s.spawn(|_| {
-                        left_resized = Some(resize_image(&*left, target, margin));
+                        left_resized = Some(resize_image(img, left, target, margin));
                     });
                     s.spawn(|_| {
-                        right_resized = Some(resize_image(&*right, target, margin));
+                        right_resized = Some(resize_image(img, right, target, margin));
                     });
                 });
 
@@ -155,7 +167,7 @@ where
 
                 vec![rotated_resized, first, second]
             } else {
-                vec![resize_image(img, target, margin)]
+                vec![resize_image(img, page, target, margin)]
             }
         }
     }
@@ -188,15 +200,6 @@ fn transform(mut img: GrayImage, brightness: i32, gamma: f32) -> GrayImage {
     }
 
     img
-}
-
-fn split_double_pages<I: GenericImageView>(img: &I) -> (SubImage<&I>, SubImage<&I>) {
-    let (width, height) = img.dimensions();
-
-    let left = imageops::crop_imm(img, 0, 0, width / 2, height);
-    let right = imageops::crop_imm(img, width / 2, 0, width / 2, height);
-
-    (left, right)
 }
 
 fn rotate_image_90<I>(img: &I, clockwise: bool) -> GrayImage
@@ -358,34 +361,47 @@ fn is_not_noise(img: &GrayImage, x: u32, y: u32) -> bool {
     dark_neighbors >= REQUIRED_NEIGHBORS
 }
 
-fn resize_image<I>(
-    img: &I,
+/// resizes the `region` of `img` to fit the device, simd accelerated
+fn resize_image(
+    img: &GrayImage,
+    region: Rect,
     device_dimensions: (u32, u32),
-    margin_color: Option<I::Pixel>,
-) -> ImageBuffer<I::Pixel, Vec<<I::Pixel as Pixel>::Subpixel>>
-where
-    I: GenericImageView,
-    <I as GenericImageView>::Pixel: 'static,
-{
+    margin_color: Option<u8>,
+) -> GrayImage {
     let (target_width, target_height) = device_dimensions;
-    let (width, height) = img.dimensions();
+    let (x, y, width, height) = region;
 
     let filter = if width <= target_width && height <= target_height {
         // For upscaling, Bicubic gives smoother results for manga
-        FilterType::CatmullRom
+        fir::FilterType::CatmullRom
     } else {
         // For downscaling, Lanczos3 preserves more detail
-        FilterType::Lanczos3
+        fir::FilterType::Lanczos3
     };
 
     let width_ratio = target_width as f32 / width as f32;
     let height_ratio = target_height as f32 / height as f32;
     let ratio = width_ratio.min(height_ratio);
 
-    let new_width = (width as f32 * ratio) as u32;
-    let new_height = (height as f32 * ratio) as u32;
+    // at least one pixel so slivers still produce a page
+    let new_width = ((width as f32 * ratio) as u32).max(1);
+    let new_height = ((height as f32 * ratio) as u32).max(1);
 
-    let resized = imageops::resize(img, new_width, new_height, filter);
+    let source =
+        fir::images::ImageRef::new(img.width(), img.height(), img.as_raw(), fir::PixelType::U8)
+            .expect("gray buffer matches its dimensions");
+    let mut destination = fir::images::Image::new(new_width, new_height, fir::PixelType::U8);
+    fir::Resizer::new()
+        .resize(
+            &source,
+            &mut destination,
+            &fir::ResizeOptions::new()
+                .crop(x.into(), y.into(), width.into(), height.into())
+                .resize_alg(fir::ResizeAlg::Convolution(filter)),
+        )
+        .expect("u8 source and destination are compatible");
+    let resized = GrayImage::from_raw(new_width, new_height, destination.into_vec())
+        .expect("resized buffer matches its dimensions");
 
     if new_width == target_width && new_height == target_height {
         return resized;
@@ -396,7 +412,7 @@ where
         None => return resized,
     };
 
-    let mut img = ImageBuffer::from_pixel(target_width, target_height, margin_color);
+    let mut img = GrayImage::from_pixel(target_width, target_height, Luma([margin_color]));
 
     // Calculate centering offsets
     let x_offset = (target_width - new_width) / 2;
@@ -413,10 +429,17 @@ pub fn compress_to_jpeg<W>(img: &DynamicImage, writer: &mut W, quality: u8) -> R
 where
     W: std::io::Write,
 {
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality);
+    use image::ImageEncoder;
 
-    encoder
-        .encode_image(img)
+    // encode_image on a DynamicImage treats every pixel as rgba and writes a color jpeg
+    // so pass the raw buffer to keep grayscale pages single channel
+    image::codecs::jpeg::JpegEncoder::new_with_quality(writer, quality)
+        .write_image(
+            img.as_bytes(),
+            img.width(),
+            img.height(),
+            img.color().into(),
+        )
         .with_context(|| "Failed to compress image to JPEG")?;
 
     Ok(())
