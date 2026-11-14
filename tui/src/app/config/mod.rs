@@ -7,14 +7,17 @@ use crate::settings;
 use anyhow::Context;
 use blit::{Animation, AnimationOptions, Easing, Id, Key, Tween};
 use blit_tui::{
-    atom::{Border, BorderStyle, Image, Tint},
     color::Color,
     image::{ImageData, ImageFit, ImageFormat as PixelFormat, ImageHandle, ImagePixels},
     interact,
-    layout::{absolute, flex, Align, Sizing},
-    text::{HorizontalAlign, Span, TextAttributes, TextOptions, TextWrap, VerticalAlign},
-    widget::{Block, ScrollArea, ScrollState, Text, UniformList},
-    BoundsClip, TuiContext, Ui, WakeHandle,
+    layout::{absolute, flex, Align, Pad, Sizing},
+    text::{HorizontalAlign, Span, Text, TextAttributes, TextOptions, TextWrap, VerticalAlign},
+    widgets::{
+        block::{Block, Border, BorderStyle},
+        scroll::{area::ScrollArea, uniform_list::UniformList, ScrollState},
+        tint::Tint,
+    },
+    BoundsClip, Image, TuiContext, Ui, WakeHandle,
 };
 use comically_core::{
     comic_archive, image_processor, ComicConfig, ImageFormat, OutputFormat, PngCompression,
@@ -144,8 +147,8 @@ impl ConfigState {
                             image: ImageData::new(
                                 ImagePixels::Owned(pixels.into_raw().into_boxed_slice()),
                                 PixelFormat::Rgb8,
-                                width as usize,
-                                height as usize,
+                                width,
+                                height,
                             ),
                         }
                     })
@@ -186,8 +189,9 @@ impl ConfigState {
             let mut files = main
                 .child()
                 .item(flex::item().width(Sizing::grow()))
-                .layout(flex::column().pad(1).align(Align::Stretch));
+                .layout(flex::column().align(Align::Stretch));
             files.insert(panel("files"));
+            files.insert(Pad::new(1));
             files.child().insert(
                 Text::new(format_args!("{count}/{} selected", self.files.len()))
                     .color(Color::YELLOW),
@@ -214,14 +218,22 @@ impl ConfigState {
                                     self.selected_field = None;
                                 }
                                 let (file, checked) = &self.files[index];
-                                ui.insert(Text::new(format_args!(
-                                    "{} {}",
-                                    if *checked { "[✓]" } else { "[ ]" },
-                                    file.name
-                                )));
-                                if index == self.selected {
+                                let selected = index == self.selected;
+                                if selected {
                                     ui.insert(SelectedRow);
                                 }
+                                ui.insert(
+                                    Text::new(format_args!(
+                                        "{} {}",
+                                        if *checked { "[✓]" } else { "[ ]" },
+                                        file.name
+                                    ))
+                                    .attributes(if selected {
+                                        TextAttributes::INVERSE
+                                    } else {
+                                        TextAttributes::NONE
+                                    }),
+                                );
                             },
                             |mut ui: Ui<'_>| {
                                 ui.insert(Block::new().background(Color::Reset));
@@ -236,8 +248,9 @@ impl ConfigState {
         main.child()
             .item(flex::item().width(Sizing::grow()))
             .build(|ui: Ui<'_>| {
-                let mut settings = ui.layout(flex::column().pad(1).align(Align::Stretch));
+                let mut settings = ui.layout(flex::column().align(Align::Stretch));
                 settings.insert(panel("settings"));
+                settings.insert(Pad::new(1));
                 settings.child().item(flex::item().grow()).build(
                     ScrollArea::new(&mut settings_scroll)
                         .clip(BoundsClip)
@@ -376,8 +389,9 @@ impl ConfigState {
             let mut preview = main
                 .child()
                 .item(flex::item().width(Sizing::grow()))
-                .layout(flex::column().pad(1).gap(1).align(Align::Stretch));
+                .layout(flex::column().gap(1).align(Align::Stretch));
             preview.insert(panel("preview"));
+            preview.insert(Pad::new(1));
             if let Some(loaded) = &self.preview.loaded {
                 preview.child().insert(Text::new(format_args!(
                     "{}\npage {} of {}",
@@ -518,29 +532,34 @@ impl ConfigState {
                 .id(Id::new("modal backdrop"))
                 .parent(blit::NodeTarget::Root)
                 .z_index(1)
-                .layout(
-                    absolute::place(())
-                        .target(blit::NodeTarget::Root)
+                .place(
+                    blit::NodeTarget::Root,
+                    absolute::place()
                         .width(absolute::Sizing::full())
                         .height(absolute::Sizing::full()),
-                );
+                )
+                .layout(());
             let mut close = overlay.interact(interact::press()).clicked;
             overlay.interact(interact::scroll());
             if !dropdown {
                 overlay.insert(Tint::new([0, 0, 0], 150));
             }
-            let mut popup = overlay.child().id(Id::new("modal popup")).layout(
-                absolute::place(
+            let mut popup = overlay
+                .child()
+                .id(Id::new("modal popup"))
+                .place(
+                    blit::NodeTarget::Parent,
+                    absolute::place()
+                        .x(x)
+                        .y(y)
+                        .width(absolute::Sizing::fixed(width))
+                        .height(absolute::Sizing::fixed(height)),
+                )
+                .layout(
                     flex::column()
-                        .pad(1)
                         .gap(if dropdown { 0 } else { 1 })
                         .align(Align::Stretch),
-                )
-                .x(x)
-                .y(y)
-                .width(absolute::Sizing::fixed(width))
-                .height(absolute::Sizing::fixed(height)),
-            );
+                );
             if dropdown {
                 popup.insert(
                     Block::new()
@@ -550,6 +569,7 @@ impl ConfigState {
             } else {
                 popup.insert(panel(title));
             }
+            popup.insert(Pad::new(1));
             let mut content = popup
                 .child()
                 .item(flex::item().grow())
@@ -570,27 +590,41 @@ impl ConfigState {
                                 confirm = dropdown;
                             }
                             let selected = modal.selected == index;
+                            if selected && !dropdown {
+                                ui.insert(SelectedRow);
+                            }
+                            let attributes = if selected {
+                                TextAttributes::INVERSE
+                            } else {
+                                TextAttributes::NONE
+                            };
                             match modal.kind {
                                 ModalKind::Help => {
                                     let binding = &KEYBINDINGS[index];
-                                    ui.insert(Text::new(format_args!(
-                                        "{:<12} {}",
-                                        binding.key, binding.action
-                                    )));
+                                    ui.insert(
+                                        Text::new(format_args!(
+                                            "{:<12} {}",
+                                            binding.key, binding.action
+                                        ))
+                                        .attributes(attributes),
+                                    );
                                 }
                                 ModalKind::Devices => {
                                     let device = &DEVICE_PRESETS[index];
-                                    ui.insert(Text::new(format_args!(
-                                        "{:<20} {:>4}×{:<4} {}",
-                                        device.name,
-                                        device.dimensions.0,
-                                        device.dimensions.1,
-                                        if *device == self.config.device {
-                                            "✓"
-                                        } else {
-                                            ""
-                                        }
-                                    )));
+                                    ui.insert(
+                                        Text::new(format_args!(
+                                            "{:<20} {:>4}×{:<4} {}",
+                                            device.name,
+                                            device.dimensions.0,
+                                            device.dimensions.1,
+                                            if *device == self.config.device {
+                                                "✓"
+                                            } else {
+                                                ""
+                                            }
+                                        ))
+                                        .attributes(attributes),
+                                    );
                                 }
                                 ModalKind::Setting(setting) => {
                                     if selected {
@@ -612,9 +646,6 @@ impl ConfigState {
                                         .options(TextOptions::new().max_lines(1)),
                                     );
                                 }
-                            }
-                            if selected && !dropdown {
-                                ui.insert(SelectedRow);
                             }
                         }),
                 );
@@ -979,7 +1010,7 @@ impl ConfigState {
                     file: data.file,
                     page: data.page,
                     total_pages: data.total_pages,
-                    image: context.renderer_mut().create_image(data.image),
+                    image: context.renderer.create_image(data.image),
                 })
             }
             Err(error) => self.preview.error = Some(error),

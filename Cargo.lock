@@ -126,14 +126,17 @@ checksum = "5c8214115b7bf84099f1309324e63141d4c5d7cc26862f97a0a857dbefe165bd"
 [[package]]
 name = "blit"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 
 [[package]]
 name = "blit-arrayvec"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 
 [[package]]
 name = "blit-cache"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 dependencies = [
  "hashbrown 0.17.1",
 ]
@@ -141,6 +144,7 @@ dependencies = [
 [[package]]
 name = "blit-layout"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 dependencies = [
  "blit",
 ]
@@ -148,6 +152,7 @@ dependencies = [
 [[package]]
 name = "blit-tui"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 dependencies = [
  "base64",
  "blit",
@@ -164,6 +169,7 @@ dependencies = [
 [[package]]
 name = "blit-widgets"
 version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=render-extension#5c482fe04f5f0c0284aa7c9a91a24b09b8d53585"
 dependencies = [
  "blit",
  "blit-layout",

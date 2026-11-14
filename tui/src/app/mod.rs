@@ -7,12 +7,11 @@ mod utils;
 use crate::settings;
 use blit::{Id, Input, Key};
 use blit_tui::{
-    atom::{Border, BorderSides},
     color::Color,
     interact,
     layout::{flex, Align, Sizing},
-    text::{HorizontalAlign, Span, TextAttributes, TextOptions, VerticalAlign},
-    widget::{Block, Text},
+    text::{HorizontalAlign, Span, Text, TextAttributes, TextOptions, VerticalAlign},
+    widgets::block::{Block, Border, BorderSides},
     Session, TuiContext, Ui, WakeHandle,
 };
 use comically_core::{process_file, ProgressEvent};
@@ -89,7 +88,7 @@ impl App {
             Input::Text(character) => Some((Key::Character(character), false)),
             Input::Key(key) if key.pressed => {
                 if key.modifiers.control() && matches!(key.key, Key::Character('c' | 'd')) {
-                    ui.context_mut().quit();
+                    ui.context_mut().should_quit = true;
                     return;
                 }
                 Some((key.key, key.modifiers.shift()))
@@ -97,13 +96,13 @@ impl App {
             _ => None,
         };
         if matches!(key, Some((Key::Character('q'), _))) {
-            ui.context_mut().quit();
+            ui.context_mut().should_quit = true;
             return;
         }
         let mut ui = ui.layout(flex::column().align(Align::Stretch));
         if let Some(splash) = &mut self.splash {
             if matches!(key, Some((Key::Escape, _))) {
-                ui.context_mut().quit();
+                ui.context_mut().should_quit = true;
                 return;
             }
             let skip = matches!(key, Some((Key::Character(' '), _)));

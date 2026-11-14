@@ -1,11 +1,14 @@
 use super::utils::panel;
 use blit::{Animation, AnimationOptions, Key};
 use blit_tui::{
-    atom::Gauge,
     color::Color,
-    layout::{flex, Align, Sizing},
-    text::{HorizontalAlign, TextOptions, VerticalAlign},
-    widget::{Block, ScrollState, Text, UniformList},
+    layout::{flex, Align, Pad, Sizing},
+    text::{HorizontalAlign, Text, TextOptions, VerticalAlign},
+    widgets::{
+        block::Block,
+        gauge::Gauge,
+        scroll::{uniform_list::UniformList, ScrollState},
+    },
     BoundsClip, Ui,
 };
 use comically_core::{ComicConfig, OutputFormat, ProgressEvent};
@@ -41,8 +44,9 @@ impl ProgressState {
     }
 
     pub fn show(&mut self, ui: Ui<'_>, output: &Path) {
-        let mut column = ui.layout(flex::column().pad(1).align(Align::Stretch));
+        let mut column = ui.layout(flex::column().align(Align::Stretch));
         column.insert(panel(""));
+        column.insert(Pad::new(1));
         if self.comics.is_empty() {
             column
                 .child()
@@ -197,6 +201,6 @@ impl ProgressState {
 }
 
 fn gauge(mut ui: Ui<'_>, ratio: f64, label: std::fmt::Arguments<'_>, color: Color) {
-    let label = ui.context_mut().renderer_mut().text_run_fmt(label);
+    let label = ui.context_mut().renderer.text_run_fmt(label);
     ui.insert(Gauge::new(ratio).filled(color).label(label));
 }

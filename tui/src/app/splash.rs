@@ -1,13 +1,13 @@
 use blit::{
-    AnimationOptions, Atom, AtomCx, Constraints, Easing, Id, PhysicalRect, Size, Tween, Widget,
+    AnimationOptions, Atom, AtomCx, Constraints, Easing, Id, NodeTarget, PhysicalRect, Size, Tween,
+    Widget,
 };
 use blit_tui::{
-    atom::{Border, BorderStyle},
     cell::Cell,
     color::Color,
     layout::{absolute, absolute::Anchor},
-    text::{HorizontalAlign, TextOptions},
-    widget::{Block, Text},
+    text::{HorizontalAlign, Text, TextOptions},
+    widgets::block::{Block, Border, BorderStyle},
     TuiContext, Ui,
 };
 use image::GrayImage;
@@ -52,13 +52,17 @@ impl Widget<TuiContext> for &mut SplashScreen {
             brightness,
         });
         if title_progress >= 1.0 {
-            let mut title = root.child().layout(
-                absolute::place(())
-                    .target_anchor(Anchor::Center)
-                    .child_anchor(Anchor::Center)
-                    .width(absolute::Sizing::fixed(72))
-                    .height(absolute::Sizing::fixed(7)),
-            );
+            let mut title = root
+                .child()
+                .place(
+                    NodeTarget::Parent,
+                    absolute::place()
+                        .target_anchor(Anchor::Center)
+                        .child_anchor(Anchor::Center)
+                        .width(absolute::Sizing::fixed(72))
+                        .height(absolute::Sizing::fixed(7)),
+                )
+                .layout(());
             title.insert(
                 Block::new()
                     .background(Color::Reset)
@@ -66,8 +70,9 @@ impl Widget<TuiContext> for &mut SplashScreen {
             );
             title
                 .child()
-                .layout(
-                    absolute::place(())
+                .place(
+                    NodeTarget::Parent,
+                    absolute::place()
                         .x(1)
                         .y(1)
                         .width(absolute::Sizing::fixed(70))
@@ -99,7 +104,7 @@ impl Atom<blit_tui::TuiContext> for SplashImage {
 
     fn paint(&self, cx: &mut AtomCx<'_, blit_tui::TuiContext>, area: PhysicalRect) {
         let context = cx.context_mut();
-        let cell = context.renderer().cell_size();
+        let cell = context.renderer.cell_size();
         let aspect = self.image.width() as f32 * cell.height as f32
             / (self.image.height() as f32 * cell.width as f32);
         let width = ((area.height as f32 * aspect).round() as i32)
@@ -108,7 +113,7 @@ impl Atom<blit_tui::TuiContext> for SplashImage {
         let height = ((area.width as f32 / aspect).round() as i32)
             .min(area.height)
             .max(0);
-        let mut cells = context.cells(area);
+        let mut cells = context.renderer.cells(area);
         cells.clear(Cell::new(' '));
         if width == 0 || height == 0 {
             return;

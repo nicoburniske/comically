@@ -1,9 +1,8 @@
 use super::utils::panel;
 use blit_tui::{
     color::Color,
-    layout::{flex, Align, Justify},
-    text::{HorizontalAlign, TextOptions, TextWrap},
-    widget::Text,
+    layout::{flex, Align, Justify, Pad},
+    text::{HorizontalAlign, Text, TextOptions, TextWrap},
     Ui,
 };
 use std::borrow::Cow;
@@ -35,14 +34,13 @@ impl ErrorInfo {
     pub fn show(&self, ui: Ui<'_>) {
         let mut center = ui.layout(
             flex::column()
-                .pad(1)
                 .align(Align::Stretch)
                 .justify(Justify::Center),
         );
-        let mut message = center
-            .child()
-            .layout(flex::column().pad(1).align(Align::Stretch));
+        center.insert(Pad::new(1));
+        let mut message = center.child().layout(flex::column().align(Align::Stretch));
         message.insert(panel(&self.title));
+        message.insert(Pad::new(1));
         for line in &self.message {
             message.child().insert(
                 Text::new(line.as_ref()).color(Color::RED).options(

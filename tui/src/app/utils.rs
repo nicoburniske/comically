@@ -1,11 +1,14 @@
 use blit::{Atom, AtomCx, Constraints, PhysicalRect, Sides, Size};
 use blit_tui::{
-    atom::{Border, BorderStyle, Tint, TitlePosition},
+    cell::{Cell, CellStyle},
     color::Color,
     interact,
-    layout::{flex, Align, Sizing},
-    text::{HorizontalAlign, TextAttributes, TextOptions, VerticalAlign},
-    widget::{Block, Text, TextSource, Title},
+    layout::{flex, Align, Pad, Sizing},
+    text::{HorizontalAlign, Text, TextAttributes, TextOptions, TextSource, VerticalAlign},
+    widgets::{
+        block::{Block, Border, BorderStyle, Title, TitlePosition},
+        tint::Tint,
+    },
     TuiContext, Ui,
 };
 
@@ -71,12 +74,8 @@ pub fn control<'a>(
                 [128; 3],
                 if open || press.hovered { 160 } else { 128 },
             ));
-            let mut row = ui.layout(
-                flex::row()
-                    .pad(Sides::xy(2, 1))
-                    .gap(1)
-                    .align(Align::Stretch),
-            );
+            ui.insert(Pad::new(Sides::xy(2, 1)));
+            let mut row = ui.layout(flex::row().gap(1).align(Align::Stretch));
             row.child()
                 .item(flex::item().width(Sizing::grow()))
                 .insert(Text::new(value).options(TextOptions::new().max_lines(1)));
@@ -136,6 +135,9 @@ impl Atom<TuiContext> for SelectedRow {
     }
 
     fn paint(&self, cx: &mut AtomCx<'_, TuiContext>, area: PhysicalRect) {
-        cx.context_mut().cells(area).invert();
+        cx.context_mut()
+            .renderer
+            .cells(area)
+            .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));
     }
 }
