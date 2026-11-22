@@ -1,4 +1,4 @@
-use super::utils::panel;
+use crate::utils::panel;
 use blit_tui::{
     color::Color,
     layout::{flex, Align, Justify, Pad},

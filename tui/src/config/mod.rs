@@ -1,9 +1,9 @@
 mod device_selector;
 mod help;
 
-use super::utils::{adjuster, button, control, panel, SelectedRow};
-use super::Event;
 use crate::settings;
+use crate::utils::{adjuster, button, control, panel, SelectedRow};
+use crate::Event;
 use anyhow::Context;
 use blit::{Animation, AnimationOptions, Easing, Id, Key, Tween};
 use blit_tui::{

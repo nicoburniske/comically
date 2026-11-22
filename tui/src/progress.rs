@@ -1,4 +1,4 @@
-use super::utils::panel;
+use crate::utils::panel;
 use blit::{Animation, AnimationOptions, Key};
 use blit_tui::{
     color::Color,
