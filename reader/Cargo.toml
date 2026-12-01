@@ -1,0 +1,27 @@
+[workspace]
+
+[package]
+name = "comically-reader"
+authors = ["nico burniske"]
+version = "0.1.0"
+edition = "2024"
+description = "standalone e-ink comic & manga reader"
+license = "MIT"
+repository = "https://github.com/nicoburniske/comically"
+publish = false
+
+[dependencies]
+blit = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+blit-cpu = { git = "https://github.com/nicoburniske/blit", branch = "master", features = ["std"] }
+blit-executor = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+blit-gui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+blit-widget = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+libc = "0.2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+zune-jpeg = "0.5"
+
+[target.'cfg(not(all(target_os = "linux", target_arch = "arm")))'.dependencies]
+softbuffer = { version = "0.4.8", default-features = false, features = ["wayland", "wayland-dlopen"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }

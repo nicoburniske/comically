@@ -60,6 +60,10 @@ defaults to current directory if no path provided. output defaults to `{director
 - **epub** - universal e-reader format
 - **cbz** - comic book archive
 
+## reader
+
+comically also includes a standalone e-ink comic & manga reader in [`reader/`](reader/README.md), built on [blit](https://github.com/nicoburniske/blit) for jailbroken kindles (via kual) with a desktop simulator.
+
 ## acknowledgements
 
 the mobi writer adapts structures from [kindling](https://github.com/ciscoriordan/kindling). see [third party notices](core/THIRD_PARTY_NOTICES).
