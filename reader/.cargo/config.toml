@@ -1,0 +1,7 @@
+[target.armv7-unknown-linux-musleabihf]
+rustflags = [
+    "-C", "linker=rust-lld",
+    "-C", "linker-flavor=ld.lld",
+    "-C", "target-cpu=cortex-a7",
+    "-C", "target-feature=+neon,+crt-static",
+]

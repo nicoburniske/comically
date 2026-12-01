@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "name": "comically",
+      "priority": 1,
+      "items": [
+        {
+          "name": "launch comically",
+          "priority": 1,
+          "action": "/bin/sh",
+          "params": "/mnt/us/extensions/comically/run.sh"
+        }
+      ]
+    }
+  ]
+}

@@ -1,33 +1,66 @@
 {
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    fenix = {
+      url = "github:nix-community/fenix";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
-  outputs = {nixpkgs, ...}: let
+  outputs = {
+    self,
+    nixpkgs,
+    fenix,
+    ...
+  }: let
     forAllSystems = nixpkgs.lib.genAttrs [
       "aarch64-darwin"
       "aarch64-linux"
       "x86_64-linux"
     ];
-  in {
-    devShells = forAllSystems (system: let
-      pkgs = nixpkgs.legacyPackages.${system};
-    in {
-      default = pkgs.mkShell {
-        packages = with pkgs; [
-          cargo
-          clippy
-          rust-analyzer
-          rustc
-          rustfmt
-          nasm
-          pkg-config
+    perSystem = f:
+      forAllSystems (system: let
+        pkgs = nixpkgs.legacyPackages.${system};
+        fenixPkgs = fenix.packages.${system};
+        rust = fenixPkgs.combine [
+          (fenixPkgs.complete.withComponents [
+            "cargo"
+            "clippy"
+            "rust-analyzer"
+            "rust-src"
+            "rustc"
+            "rustfmt"
+          ])
+          fenixPkgs.targets.armv7-unknown-linux-musleabihf.latest.rust-std
         ];
+        reader = import ./reader/module.nix {inherit self pkgs rust;};
+      in
+        f {inherit pkgs rust reader;});
+  in {
+    devShells = perSystem ({
+      pkgs,
+      rust,
+      reader,
+    }: {
+      default = pkgs.mkShell (reader.shellEnv
+        // {
+          packages =
+            [
+              rust
+              pkgs.nasm
+              pkgs.pkg-config
+            ]
+            ++ reader.shellPackages;
 
-        RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
-      };
+          RUST_SRC_PATH = "${rust}/lib/rustlib/src/rust/library";
+        });
     });
 
-    apps = forAllSystems (system: let
-      pkgs = nixpkgs.legacyPackages.${system};
+    apps = perSystem ({
+      pkgs,
+      reader,
+      ...
+    }: let
       splash = pkgs.writeScriptBin "splash" ''
         #!${pkgs.nushell}/bin/nu
         (
@@ -36,11 +69,13 @@
             -filter Lanczos -resize 20% -depth 8 -strip tui/assets/splash-processed.png
         )
       '';
-    in {
-      splash = {
-        type = "app";
-        program = "${splash}/bin/splash";
-      };
-    });
+    in
+      reader.apps
+      // {
+        splash = {
+          type = "app";
+          program = "${splash}/bin/splash";
+        };
+      });
   };
 }

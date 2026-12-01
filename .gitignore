@@ -1,4 +1,7 @@
 target/
+/reader/target/
+/reader/kual/comically/bin/
+/reader/kual/comically/comically-reader
 .direnv/
 .DS_Store
 
