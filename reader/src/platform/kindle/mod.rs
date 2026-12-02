@@ -301,6 +301,16 @@ pub fn run(cli: Cli) -> Result<(), String> {
     app.resume_if_needed(&cx.settings);
     let screen = LogicalSize::new(info.width as f32, info.height as f32);
 
+    // wipe any leftover kindle or kual framebuffer content before the first frame
+    {
+        let buf = cx.renderer.buffer_mut();
+        for y in 0..buf.height() {
+            buf.line_mut(y).fill(Gray8(255));
+        }
+        let _ = fb.refresh((0, 0, info.width, info.height), Waveform::Gc16, true, cx.settings.dark_mode);
+        cx.renderer.invalidate_all();
+    }
+
     let start = Instant::now();
     let mut last_activity_poke = start;
     let mut pending_input = Input::None;
@@ -367,6 +377,9 @@ pub fn run(cli: Cli) -> Result<(), String> {
             }
 
             let full_flash = std::mem::take(&mut cx.full_flash);
+            if full_flash {
+                cx.renderer.invalidate_all();
+            }
             tree.paint(&mut cx);
             cx.renderer.render(if full_flash { 0 } else { 1 });
 

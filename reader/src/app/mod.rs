@@ -3,6 +3,7 @@ mod control_center;
 mod icons;
 mod reader;
 mod settings;
+mod splash;
 pub mod theme;
 mod widgets;
 
@@ -17,14 +18,16 @@ use blit_gui::{
 use blit_widget::{
     interact,
     layout::{
+        Align, Justify,
         absolute::{self, Sizing},
-        flex, Align, Justify,
+        flex,
     },
 };
 
 use self::{
     browse::Browse,
     reader::Reader,
+    splash::Splash,
     theme::{border, color, sz, text, text_bold},
     widgets::{Button, PullDown},
 };
@@ -39,6 +42,7 @@ pub struct App {
     root_scope: TaskScope<App>,
     browse: Browse,
     reader: Option<Reader>,
+    splash: Option<Splash>,
 }
 
 pub struct State {
@@ -74,6 +78,7 @@ impl App {
             root_scope,
             browse,
             reader: None,
+            splash: Some(Splash::new()),
         }
     }
 
@@ -148,6 +153,19 @@ impl App {
     pub fn build<C: Context>(&mut self, ui: Ui<'_, C>) {
         let mut root = ui.layout(flex::column().align(Align::Stretch));
         root.insert(Rectangle::new().background(color::BG));
+
+        if let Some(splash) = &mut self.splash {
+            let done = root
+                .child()
+                .item(flex::item().grow())
+                .build(|ui: Ui<'_, C>| splash.build(ui));
+            if done {
+                self.splash = None;
+                root.context_mut().request_full_flash();
+            } else {
+                return;
+            }
+        }
 
         let pull_down = root.interact(PullDown {
             top_band: root.screen().height * 0.25,
