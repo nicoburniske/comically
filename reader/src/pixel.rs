@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use blit::{LogicalRect, Paint, Size, Ui, Widget, state};
+use blit::{Fit, LogicalRect, Paint, Size, Ui, Widget, state};
 use blit_cpu::{Pixel, PixelBuffer, PremultipliedRgbaColor, Renderer, Scanline};
 use blit_gui::{
     color::Color,
@@ -136,7 +136,7 @@ where
 
     fn build(self, mut ui: Ui<'_, C, state::Insert>) {
         let size = Size::new(self.width as f32, self.height as f32);
-        ui.measure(move |_, constraints| constraints.constrain(size));
+        ui.measure(move |_, constraints| Fit::new(Size::ZERO, constraints.constrain(size)));
         ui.paint(move |cx, area| cx.context_mut().paint(area, &self));
     }
 }

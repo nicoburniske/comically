@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blit::{Id, Scope, Sides, Ui, Widget, state};
+use blit::{Axis, Fit, Id, LayoutCx, Scope, Sides, Ui, Widget, state};
 use blit_executor::TaskScope;
 use blit_gui::{
     rectangle::Rectangle,
@@ -191,34 +191,27 @@ impl<C: Context> Widget<C> for &mut Browse {
                     }
                 }
             } else {
-                let mut grid = content.layout(flex::column().gap(sz::XL).align(Align::Stretch));
-                for row_idx in 0..GRID_ROWS {
-                    let mut row = grid
-                        .child()
-                        .item(flex::item().grow())
-                        .layout(flex::row().gap(sz::XL).align(Align::Stretch));
-                    for col_idx in 0..GRID_COLS {
-                        let slot = start + row_idx * GRID_COLS + col_idx;
-                        if slot >= end {
-                            row.child().item(flex::item().grow()).insert(());
-                            continue;
+                let mut grid = content.layout(UniformGrid {
+                    cols: GRID_COLS,
+                    rows: GRID_ROWS,
+                    gap: sz::XL,
+                });
+                for slot in start..end {
+                    if up_offset == 1 && slot == 0 {
+                        if grid_tile(&mut grid, usize::MAX, None, None, None).0 {
+                            event = Event::GoUp;
                         }
-                        if up_offset == 1 && slot == 0 {
-                            if grid_tile(&mut row, usize::MAX, None, None, None).0 {
-                                event = Event::GoUp;
-                            }
-                            continue;
-                        }
-                        let idx = slot - up_offset;
-                        let entry = &self.entries[idx];
-                        let thumb = self.thumbs.get(&entry.path).and_then(Clone::clone);
-                        let prog = row.context_mut().settings().progress.get(&entry.path).copied();
-                        let (clicked, held) = grid_tile(&mut row, idx, thumb, Some(entry), prog);
-                        if held {
-                            event = Event::LongPress(idx);
-                        } else if clicked {
-                            event = Event::Select(idx);
-                        }
+                        continue;
+                    }
+                    let idx = slot - up_offset;
+                    let entry = &self.entries[idx];
+                    let thumb = self.thumbs.get(&entry.path).and_then(Clone::clone);
+                    let prog = grid.context_mut().settings().progress.get(&entry.path).copied();
+                    let (clicked, held) = grid_tile(&mut grid, idx, thumb, Some(entry), prog);
+                    if held {
+                        event = Event::LongPress(idx);
+                    } else if clicked {
+                        event = Event::Select(idx);
                     }
                 }
             }
@@ -614,7 +607,7 @@ fn list_row<C: Context>(
 }
 
 fn grid_tile<C: Context>(
-    row: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
+    grid: &mut Ui<'_, C, blit::state::Open<UniformGrid>>,
     key: usize,
     thumb: Option<GrayPage>,
     entry: Option<&BrowseEntry>,
@@ -629,7 +622,7 @@ fn grid_tile<C: Context>(
         ),
         None => (Some(Glyph::Up), "..", None, false),
     };
-    let mut ui = row.child_in(Scope::ROOT, key).item(flex::item().grow());
+    let mut ui = grid.child_in(Scope::ROOT, key);
     let press = ui.interact(interact::press());
     let held = allow_long && ui.interact(LongPress);
     let badge = progress.map(|p| {
@@ -696,4 +689,35 @@ fn thumb_size(screen_w: u32, screen_h: u32) -> (u32, u32) {
     let w = ((screen_w.saturating_sub(160)) / GRID_COLS as u32).clamp(120, 380);
     let h = ((screen_h.saturating_sub(360)) / GRID_ROWS as u32).clamp(160, 480);
     (w, h)
+}
+
+/// fixed cols by rows grid where every cell gets an equal share of the extent regardless of content
+struct UniformGrid {
+    cols: usize,
+    rows: usize,
+    gap: f32,
+}
+
+impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
+    type Item = ();
+
+    fn fit(&self, _: &mut LayoutCx<'_, C>, _: Axis) -> Fit<f32> {
+        Fit::ZERO
+    }
+
+    fn distribute(&self, cx: &mut LayoutCx<'_, C>, axis: Axis, extent: f32) {
+        let tracks = match axis {
+            Axis::Horizontal => self.cols,
+            Axis::Vertical => self.rows,
+        };
+        let cell = ((extent - self.gap * (tracks - 1) as f32) / tracks as f32).floor().max(0.0);
+        for (i, child) in cx.children().enumerate() {
+            let track = match axis {
+                Axis::Horizontal => i % self.cols,
+                Axis::Vertical => i / self.cols,
+            };
+            cx.set_extent(child, cell);
+            cx.set_offset(child, track as f32 * (cell + self.gap));
+        }
+    }
 }
