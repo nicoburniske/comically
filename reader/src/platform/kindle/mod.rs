@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blit::{FrameInfo, Kernel, LogicalRect, LogicalSize, Paint, Ui, input::Input};
+use blit::{FrameInfo, LogicalRect, LogicalSize, Paint, Tree, Ui, input::Input};
 use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
 use blit_executor::LocalExecutor;
 use blit_gui::style::BorderRadius;
@@ -265,7 +265,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         full_flash: true,
         should_quit: false,
     };
-    let mut kernel = Kernel::default();
+    let mut tree = Tree::default();
 
     let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
     if wake_fd < 0 {
@@ -344,30 +344,30 @@ pub fn run(cli: Cli) -> Result<(), String> {
             executor.run_ready(&mut app);
             let mut prev_dark = cx.settings.dark_mode;
             cx.renderer.reset_frame();
-            kernel.build(
+            tree.build(
                 &mut cx,
                 FrameInfo::new(screen),
                 start.elapsed(),
                 pending_input,
                 |ui: Ui<'_, KindleContext>| app.build(ui),
             );
-            kernel.layout(&mut cx);
+            tree.layout(&mut cx);
 
-            while (kernel.has_pending_redraw() || cx.settings.dark_mode != prev_dark) && !cx.should_quit {
+            while (tree.has_pending_redraw() || cx.settings.dark_mode != prev_dark) && !cx.should_quit {
                 prev_dark = cx.settings.dark_mode;
                 cx.renderer.reset_frame();
-                kernel.build(
+                tree.build(
                     &mut cx,
                     FrameInfo::new(screen),
                     start.elapsed(),
                     Input::None,
                     |ui: Ui<'_, KindleContext>| app.build(ui),
                 );
-                kernel.layout(&mut cx);
+                tree.layout(&mut cx);
             }
 
             let full_flash = std::mem::take(&mut cx.full_flash);
-            kernel.paint(&mut cx);
+            tree.paint(&mut cx);
             cx.renderer.render(if full_flash { 0 } else { 1 });
 
             let mut dirty: Option<(i32, i32, i32, i32)> = None;
@@ -408,7 +408,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
             let timeout_ms = if sleeping {
                 -1
             } else {
-                kernel.next_timer_deadline().map_or(-1, |deadline| {
+                tree.next_timer_deadline().map_or(-1, |deadline| {
                     deadline
                         .saturating_sub(start.elapsed())
                         .as_millis()

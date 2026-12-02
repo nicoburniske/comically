@@ -6,7 +6,7 @@ use std::{
     path::Path,
 };
 
-use blit::{LogicalPoint, LogicalRect, LogicalSize, PhysicalPoint, Scratch, ScratchBuffer};
+use blit::{Fit, LogicalPoint, LogicalRect, LogicalSize, PhysicalPoint, Scratch, ScratchBuffer};
 use blit_gui::text::{
     GlyphFormat, GlyphImage, GlyphKey, GlyphMetrics, HorizontalAlign, LineHeight, PositionedGlyph, Span, TextOptions,
     TextOverflow, TextRequest, TextRun, TextStyle, TextSystem, TextWrap, VerticalAlign,
@@ -68,9 +68,9 @@ impl TextSystem for FontdueText {
         TextRun(self.runs.handle(index))
     }
 
-    fn measure(&mut self, text: TextRun, max_width: Option<f32>, options: TextOptions) -> LogicalSize {
+    fn measure(&mut self, text: TextRun, max_width: Option<f32>, options: TextOptions) -> Fit<LogicalSize> {
         let Some(index) = self.runs.index(text.0) else {
-            return LogicalSize::new(0.0, 0.0);
+            return Fit::exact(LogicalSize::new(0.0, 0.0));
         };
         self.runs.touch_index(index);
         let run = self.runs.get_key_index(index);
@@ -79,7 +79,31 @@ impl TextSystem for FontdueText {
         let lines = Self::layout_lines(face, run, max_width, options);
         let width = lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
         let height = (lines.len().max(1) as f32) * line_h;
-        LogicalSize::new(width.ceil(), height.ceil())
+        let size = LogicalSize::new(width.ceil(), height.ceil());
+        let ellipsis_shrink = options.overflow == TextOverflow::Ellipsis
+            && (options.wrap == TextWrap::None || options.max_lines == Some(1));
+        let min_width = if ellipsis_shrink {
+            0.0
+        } else {
+            match options.wrap {
+                TextWrap::None => size.width,
+                TextWrap::Word => run
+                    .text
+                    .split_whitespace()
+                    .map(|word| Self::measure_str(face, word, run.size))
+                    .fold(0.0f32, f32::max)
+                    .ceil()
+                    .min(size.width),
+                TextWrap::Character => run
+                    .text
+                    .chars()
+                    .map(|ch| face.metrics(ch, run.size).advance_width)
+                    .fold(0.0f32, f32::max)
+                    .ceil()
+                    .min(size.width),
+            }
+        };
+        Fit::new(LogicalSize::new(min_width, size.height), size)
     }
 
     fn offset_at_position(&mut self, _: LogicalRect, _: &TextRequest, _: LogicalPoint) -> usize {

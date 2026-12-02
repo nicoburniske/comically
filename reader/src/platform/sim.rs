@@ -132,7 +132,7 @@ mod window {
     };
 
     use blit::{
-        FrameInfo, Kernel, LogicalSize, Point, Ui,
+        FrameInfo, LogicalSize, Point, Tree, Ui,
         input::{Input, TouchPhase},
     };
     use blit_executor::LocalExecutor;
@@ -154,7 +154,7 @@ mod window {
         panel_h: u32,
         app: App,
         executor: LocalExecutor<App>,
-        kernel: Kernel<SimContext>,
+        tree: Tree<SimContext>,
         cx: SimContext,
         window: Option<Arc<Window>>,
         surface: Option<Surface<Arc<Window>, Arc<Window>>>,
@@ -180,28 +180,28 @@ mod window {
         fn step_and_present(&mut self, input: Input<f32>) {
             let screen = LogicalSize::new(self.panel_w as f32, self.panel_h as f32);
             self.cx.renderer.reset_frame();
-            self.kernel.build(
+            self.tree.build(
                 &mut self.cx,
                 FrameInfo::new(screen),
                 self.start.elapsed(),
                 input,
                 |ui: Ui<'_, SimContext>| self.app.build(ui),
             );
-            self.kernel.layout(&mut self.cx);
+            self.tree.layout(&mut self.cx);
 
-            while self.kernel.has_pending_redraw() && !self.cx.should_quit {
+            while self.tree.has_pending_redraw() && !self.cx.should_quit {
                 self.cx.renderer.reset_frame();
-                self.kernel.build(
+                self.tree.build(
                     &mut self.cx,
                     FrameInfo::new(screen),
                     self.start.elapsed(),
                     Input::None,
                     |ui: Ui<'_, SimContext>| self.app.build(ui),
                 );
-                self.kernel.layout(&mut self.cx);
+                self.tree.layout(&mut self.cx);
             }
 
-            self.kernel.paint(&mut self.cx);
+            self.tree.paint(&mut self.cx);
             self.cx.renderer.render(if self.first_frame { 0 } else { 1 });
             self.first_frame = false;
             self.present();
@@ -287,7 +287,7 @@ mod window {
                     return;
                 }
             }
-            if let Some(deadline) = self.kernel.next_timer_deadline()
+            if let Some(deadline) = self.tree.next_timer_deadline()
                 && self.start.elapsed() >= deadline
             {
                 self.step_and_present(Input::None);
@@ -296,7 +296,7 @@ mod window {
                     return;
                 }
             }
-            if let Some(deadline) = self.kernel.next_timer_deadline() {
+            if let Some(deadline) = self.tree.next_timer_deadline() {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(self.start + deadline));
             } else {
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -413,7 +413,7 @@ mod window {
             panel_h: cli.height,
             app,
             executor,
-            kernel: Kernel::default(),
+            tree: Tree::default(),
             cx,
             window: None,
             surface: None,
