@@ -253,6 +253,7 @@ dependencies = [
  "blit-cpu",
  "blit-executor",
  "blit-gui",
+ "blit-util",
  "blit-widget",
  "fontdue",
  "image",
