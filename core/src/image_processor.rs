@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(
             cropped_width,
             100 - 60 + 2 * SAFETY_MARGIN,
-            "cropped width should be 60"
+            "cropped width should be 44"
         );
     }
 
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(
             cropped_height,
             100 - 50 + 2 * SAFETY_MARGIN,
-            "Cropped height {} is outside expected range [45-55]",
+            "Cropped height {} must be 54",
             cropped_height
         );
     }
@@ -676,13 +676,13 @@ mod tests {
         assert_eq!(
             cropped_width,
             200 - 70 + 2 * SAFETY_MARGIN,
-            "Cropped width {} is outside expected range [125-135]",
+            "Cropped width {} must be 134",
             cropped_width
         );
         assert_eq!(
             cropped_height,
             200 - 60 + 2 * SAFETY_MARGIN,
-            "Cropped height {} is outside expected range [135-145]",
+            "Cropped height {} must be 144",
             cropped_height
         );
     }
