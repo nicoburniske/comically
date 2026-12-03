@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 authors = ["nico burniske"]
-version = "0.1.5"
+version = "0.1.7"
 edition = "2021"
 keywords = ["manga", "comic", "kindle", "epub", "ebook"]
 license = "MIT"

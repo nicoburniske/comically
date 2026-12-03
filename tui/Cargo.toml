@@ -7,14 +7,15 @@ description = "comically fast manga & comic optimizer for e-readers"
 keywords.workspace = true
 license.workspace = true
 readme = "README.md"
+exclude = ["assets/splash.jpg"]
 repository.workspace = true
 
 [dependencies]
-comically-core = { path = "../core", version = "0.1.5" }
+comically-core = { path = "../core", version = "0.1.7" }
 anyhow.workspace = true
 image.workspace = true
 clap = { version = "4.5", features = ["derive"] }
-blit-ui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
-blit-tui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+blit-ui = "0.1"
+blit-tui = "0.1"
 serde_json = "1.0"
 rand = "0.9"
