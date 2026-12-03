@@ -1,6 +1,5 @@
 use blit::{LogicalRect, Paint};
 use blit_cpu::{Renderer, RendererConfig, Scanline, VecBuffer};
-use blit_gui::style::BorderRadius;
 
 use super::{Context, Settings};
 use crate::{
@@ -42,14 +41,6 @@ impl SimContext {
 
 impl blit::Context for SimContext {
     type Scalar = f32;
-
-    fn push_clip(&mut self, area: LogicalRect, radius: BorderRadius) {
-        self.renderer.push_clip(area, radius);
-    }
-
-    fn pop_clip(&mut self) {
-        self.renderer.pop_clip();
-    }
 }
 
 impl blit::HasFrameStore for SimContext {
@@ -201,7 +192,11 @@ mod window {
                 self.tree.layout(&mut self.cx);
             }
 
-            self.tree.paint(&mut self.cx);
+            self.tree.paint(
+                &mut self.cx,
+                |cx, area, radius| cx.renderer.push_clip(area, radius),
+                |cx| cx.renderer.pop_clip(),
+            );
             self.cx.renderer.render(if self.first_frame { 0 } else { 1 });
             self.first_frame = false;
             self.present();

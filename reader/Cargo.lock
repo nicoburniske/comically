@@ -99,17 +99,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 
 [[package]]
-name = "blit"
-version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
-
-[[package]]
 name = "blit-cpu"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
 dependencies = [
- "blit",
  "blit-gui",
+ "blit-ui",
  "blit-util",
  "fearless_simd",
  "kurbo",
@@ -119,7 +114,7 @@ dependencies = [
 [[package]]
 name = "blit-executor"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
 dependencies = [
  "blit-util",
 ]
@@ -127,17 +122,22 @@ dependencies = [
 [[package]]
 name = "blit-gui"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
 dependencies = [
- "blit",
+ "blit-ui",
  "hashbrown 0.17.2",
  "libm",
 ]
 
 [[package]]
+name = "blit-ui"
+version = "0.1.0"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+
+[[package]]
 name = "blit-util"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
 dependencies = [
  "hashbrown 0.17.2",
 ]
@@ -145,9 +145,9 @@ dependencies = [
 [[package]]
 name = "blit-widget"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#1d1ead6184af25289181b8c7c0d99a7af61302a3"
+source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
 dependencies = [
- "blit",
+ "blit-ui",
  "libm",
  "unicode-segmentation",
 ]
@@ -249,10 +249,10 @@ dependencies = [
 name = "comically-reader"
 version = "0.1.0"
 dependencies = [
- "blit",
  "blit-cpu",
  "blit-executor",
  "blit-gui",
+ "blit-ui",
  "blit-util",
  "blit-widget",
  "fontdue",

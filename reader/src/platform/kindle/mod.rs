@@ -12,7 +12,6 @@ use std::{
 use blit::{FrameInfo, LogicalRect, LogicalSize, Paint, Tree, Ui, input::Input};
 use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
 use blit_executor::LocalExecutor;
-use blit_gui::style::BorderRadius;
 
 use self::{
     fb::{KindleFb, Waveform},
@@ -82,14 +81,6 @@ struct KindleContext {
 
 impl blit::Context for KindleContext {
     type Scalar = f32;
-
-    fn push_clip(&mut self, area: LogicalRect, radius: BorderRadius) {
-        self.renderer.push_clip(area, radius);
-    }
-
-    fn pop_clip(&mut self) {
-        self.renderer.pop_clip();
-    }
 }
 
 impl blit::HasFrameStore for KindleContext {
@@ -380,7 +371,11 @@ pub fn run(cli: Cli) -> Result<(), String> {
             if full_flash {
                 cx.renderer.invalidate_all();
             }
-            tree.paint(&mut cx);
+            tree.paint(
+                &mut cx,
+                |cx, area, radius| cx.renderer.push_clip(area, radius),
+                |cx| cx.renderer.pop_clip(),
+            );
             cx.renderer.render(if full_flash { 0 } else { 1 });
 
             let mut dirty: Option<(i32, i32, i32, i32)> = None;

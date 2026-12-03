@@ -11,7 +11,7 @@ repository = "https://github.com/nicoburniske/comically"
 publish = false
 
 [dependencies]
-blit = { git = "https://github.com/nicoburniske/blit", branch = "master" }
+blit-ui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-cpu = { git = "https://github.com/nicoburniske/blit", branch = "master", features = ["std"] }
 blit-executor = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-gui = { git = "https://github.com/nicoburniske/blit", branch = "master" }

@@ -1,10 +1,10 @@
-use blit::{Atom, AtomCx, Constraints, PhysicalRect, Sides, Size};
+use blit::{state, Sides, StrSource, Widget};
 use blit_tui::{
     cell::{Cell, CellStyle},
     color::Color,
     interact,
-    layout::{flex, Align, Pad, Sizing},
-    text::{HorizontalAlign, Text, TextAttributes, TextOptions, TextSource, VerticalAlign},
+    layout::{flex, Align, Sizing},
+    text::{HorizontalAlign, Text, TextAttributes, TextOptions, VerticalAlign},
     widgets::{
         block::{Block, Border, BorderStyle, Title, TitlePosition},
         tint::Tint,
@@ -21,7 +21,7 @@ pub fn panel(title: &str) -> Block<'_> {
 
 pub fn button<'a>(
     mut ui: Ui<'_>,
-    text: impl Into<TextSource<'a>>,
+    text: impl Into<StrSource<'a>>,
     enabled: bool,
     color: Color,
 ) -> bool {
@@ -57,7 +57,7 @@ pub fn control<'a>(
     ui: Ui<'_>,
     label: &str,
     key: char,
-    value: impl Into<TextSource<'a>>,
+    value: impl Into<StrSource<'a>>,
     open: bool,
 ) -> bool {
     let mut column = ui.layout(flex::column().align(Align::Stretch));
@@ -74,8 +74,9 @@ pub fn control<'a>(
                 [128; 3],
                 if open || press.hovered { 160 } else { 128 },
             ));
-            ui.insert(Pad::new(Sides::xy(2, 1)));
-            let mut row = ui.layout(flex::row().gap(1).align(Align::Stretch));
+            let mut row = ui
+                .layout(flex::row().gap(1).align(Align::Stretch))
+                .pad(Sides::xy(2, 1));
             row.child()
                 .item(flex::item().width(Sizing::grow()))
                 .insert(Text::new(value).options(TextOptions::new().max_lines(1)));
@@ -129,15 +130,15 @@ pub fn adjuster(
 
 pub struct SelectedRow;
 
-impl Atom<TuiContext> for SelectedRow {
-    fn measure(&self, _: &mut AtomCx<'_, TuiContext>, constraints: Constraints<i32>) -> Size<i32> {
-        constraints.min
-    }
+impl Widget<TuiContext, state::Insert> for SelectedRow {
+    type Response = ();
 
-    fn paint(&self, cx: &mut AtomCx<'_, TuiContext>, area: PhysicalRect) {
-        cx.context_mut()
-            .renderer
-            .cells(area)
-            .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));
+    fn build(self, mut ui: Ui<'_, state::Insert>) {
+        ui.paint(|cx, area| {
+            cx.context_mut()
+                .renderer
+                .cells(area)
+                .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));
+        });
     }
 }

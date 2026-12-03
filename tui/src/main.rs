@@ -5,12 +5,18 @@ mod settings;
 mod splash;
 mod utils;
 
-use blit::{Id, Input, Key};
+use blit::{
+    input::{Input, Key},
+    Scope,
+};
 use blit_tui::{
     color::Color,
     interact,
     layout::{flex, Align, Sizing},
-    text::{HorizontalAlign, Span, Text, TextAttributes, TextOptions, VerticalAlign},
+    text::{
+        HorizontalAlign, RichText, Span, SpanStyle, Text, TextAttributes, TextOptions,
+        VerticalAlign,
+    },
     widgets::block::{Block, Border, BorderSides},
     Session, TuiContext, Ui, WakeHandle,
 };
@@ -111,10 +117,13 @@ impl App {
             }
         }
         let mut key = match ui.input() {
-            Input::Text(character) => Some((Key::Character(character), false)),
+            Input::Text(text) => text
+                .chars()
+                .next()
+                .map(|character| (Key::Character(character), false)),
             Input::Key(key) if key.pressed => {
                 if key.modifiers.control() && matches!(key.key, Key::Character('c' | 'd')) {
-                    ui.context_mut().should_quit = true;
+                    ui.context_mut().quit = true;
                     return;
                 }
                 Some((key.key, key.modifiers.shift()))
@@ -122,17 +131,17 @@ impl App {
             _ => None,
         };
         if matches!(key, Some((Key::Character('q'), _))) {
-            ui.context_mut().should_quit = true;
+            ui.context_mut().quit = true;
             return;
         }
         let mut ui = ui.layout(flex::column().align(Align::Stretch));
         if let Some(splash) = &mut self.splash {
             if matches!(key, Some((Key::Escape, _))) {
-                ui.context_mut().should_quit = true;
+                ui.context_mut().quit = true;
                 return;
             }
             let skip = matches!(key, Some((Key::Character(' '), _)));
-            if !skip && !ui.child().build(splash) {
+            if !skip && !ui.child().item(flex::item().grow()).build(splash) {
                 return;
             }
             self.splash = None;
@@ -225,9 +234,12 @@ impl App {
                     .item(flex::item().width(Sizing::grow()))
                     .insert(
                         // solid badge like the panel headers, cyan to match the active tab
-                        Text::rich(&[Span::new(" comically ")
-                            .color(Color::BLACK)
-                            .background(Color::CYAN)])
+                        RichText::new(
+                            " comically ",
+                            &[Span::new(0..11).style(
+                                SpanStyle::new().color(Color::BLACK).background(Color::CYAN),
+                            )],
+                        )
                         .attributes(TextAttributes::BOLD)
                         .options(
                             TextOptions::new()
@@ -236,9 +248,8 @@ impl App {
                         ),
                     );
             });
-        ui.child()
+        ui.child_in(Scope::ROOT, self.view as u8)
             .item(flex::item().grow())
-            .id(Id::new(("screen", self.view)))
             .build(|ui: Ui<'_>| {
                 if let Some(error) = &self.error {
                     error.show(ui);

@@ -1,15 +1,15 @@
 use crate::utils::panel;
-use blit::{Animation, AnimationOptions, Key};
+use blit::input::Key;
 use blit_tui::{
     color::Color,
-    layout::{flex, Align, Pad, Sizing},
+    layout::{flex, Align, Sizing},
     text::{HorizontalAlign, Text, TextOptions, VerticalAlign},
     widgets::{
         block::Block,
         gauge::Gauge,
-        scroll::{uniform_list::UniformList, ScrollState},
+        scroll::{ScrollList, ScrollListState},
     },
-    BoundsClip, Ui,
+    Ui,
 };
 use comically_core::{ComicConfig, OutputFormat, ProgressEvent};
 use std::{
@@ -19,7 +19,7 @@ use std::{
 
 pub struct ProgressState {
     pub comics: Vec<ComicState>,
-    scroll: ScrollState,
+    scroll: ScrollListState,
 }
 
 pub struct ComicState {
@@ -39,14 +39,13 @@ impl ProgressState {
     pub fn new() -> Self {
         Self {
             comics: Vec::new(),
-            scroll: ScrollState::new(),
+            scroll: ScrollListState::default(),
         }
     }
 
     pub fn show(&mut self, ui: Ui<'_>, output: &Path) {
-        let mut column = ui.layout(flex::column().align(Align::Stretch));
+        let mut column = ui.layout(flex::column().align(Align::Stretch)).pad(1);
         column.insert(panel(""));
-        column.insert(Pad::new(1));
         if self.comics.is_empty() {
             column
                 .child()
@@ -69,82 +68,73 @@ impl ProgressState {
             self.comics.len() - running - waiting,
             self.comics.len(),
         )));
-        column.child().item(flex::item().grow()).build(
-            UniformList::new(&mut self.scroll, self.comics.iter())
-                .clip(BoundsClip)
-                .build_scrollbar(
-                    |ui: Ui<'_>, comic| {
-                        let mut row = ui.layout(flex::row().align(Align::Stretch).gap(1));
-                        row.child()
-                            .item(flex::item().width(Sizing::percent(0.25)))
-                            .insert(Text::new(format_args!(
-                                "{} · {}",
-                                comic.path.file_stem().unwrap_or_default().to_string_lossy(),
-                                match comic.config.output_format {
-                                    OutputFormat::Mobi => "MOBI",
-                                    OutputFormat::Epub => "EPUB",
-                                    OutputFormat::Cbz => "CBZ",
-                                }
-                            )));
-                        row.child()
-                            .item(flex::item().width(Sizing::grow()))
-                            .build(|ui: Ui<'_>| match &comic.status {
-                                Status::Waiting => {
-                                    gauge(ui, 0.0, format_args!("waiting"), Color::Reset)
-                                }
-                                Status::Processing { total: 0, .. } => {
-                                    gauge(ui, 0.0, format_args!("opening archive"), Color::MAGENTA)
-                                }
-                                Status::Processing { processed, total } => gauge(
-                                    ui,
-                                    *processed as f64 / (*total).max(1) as f64,
-                                    format_args!("{processed}/{total} images"),
-                                    Color::MAGENTA,
-                                ),
-                                Status::Packaging { packaged, total } => gauge(
-                                    ui,
-                                    *packaged as f64 / (*total).max(1) as f64,
-                                    format_args!(
-                                        "{} {packaged}/{total}",
-                                        if packaged == total {
-                                            "finalizing"
-                                        } else {
-                                            "packaging"
-                                        }
-                                    ),
-                                    Color::YELLOW,
-                                ),
-                                Status::Finished(Ok((processing, packaging, 0))) => gauge(
-                                    ui,
-                                    1.0,
-                                    format_args!(
-                                        "{:.1}s",
-                                        (*processing + *packaging).as_secs_f64()
-                                    ),
-                                    Color::GREEN,
-                                ),
-                                Status::Finished(Ok((processing, packaging, damaged))) => gauge(
-                                    ui,
-                                    1.0,
-                                    format_args!(
-                                        "{:.1}s · skipped {damaged} damaged page{}",
-                                        (*processing + *packaging).as_secs_f64(),
-                                        if *damaged == 1 { "" } else { "s" }
-                                    ),
-                                    Color::YELLOW,
-                                ),
-                                Status::Finished(Err(error)) => {
-                                    gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)
-                                }
-                            });
-                    },
-                    |mut ui: Ui<'_>| {
-                        ui.insert(Block::new().background(Color::Reset));
-                    },
-                    |mut ui: Ui<'_>, _| {
-                        ui.insert(Block::new().background(Color::DARK_GRAY));
-                    },
-                ),
+        let mut rows = ScrollList::new(&mut self.scroll)
+            .count(self.comics.len())
+            .begin(column.child().item(flex::item().grow()));
+        while let Some((index, ui)) = rows.next() {
+            let comic = &self.comics[index];
+            let mut row = ui.layout(flex::row().align(Align::Stretch).gap(1));
+            row.child()
+                .item(flex::item().width(Sizing::percent(0.25)))
+                .insert(Text::new(format_args!(
+                    "{} · {}",
+                    comic.path.file_stem().unwrap_or_default().to_string_lossy(),
+                    match comic.config.output_format {
+                        OutputFormat::Mobi => "MOBI",
+                        OutputFormat::Epub => "EPUB",
+                        OutputFormat::Cbz => "CBZ",
+                    }
+                )));
+            row.child()
+                .item(flex::item().width(Sizing::grow()))
+                .build(|ui: Ui<'_>| match &comic.status {
+                    Status::Waiting => gauge(ui, 0.0, format_args!("waiting"), Color::Reset),
+                    Status::Processing { total: 0, .. } => {
+                        gauge(ui, 0.0, format_args!("opening archive"), Color::MAGENTA)
+                    }
+                    Status::Processing { processed, total } => gauge(
+                        ui,
+                        *processed as f64 / (*total).max(1) as f64,
+                        format_args!("{processed}/{total} images"),
+                        Color::MAGENTA,
+                    ),
+                    Status::Packaging { packaged, total } => gauge(
+                        ui,
+                        *packaged as f64 / (*total).max(1) as f64,
+                        format_args!(
+                            "{} {packaged}/{total}",
+                            if packaged == total {
+                                "finalizing"
+                            } else {
+                                "packaging"
+                            }
+                        ),
+                        Color::YELLOW,
+                    ),
+                    Status::Finished(Ok((processing, packaging, 0))) => gauge(
+                        ui,
+                        1.0,
+                        format_args!("{:.1}s", (*processing + *packaging).as_secs_f64()),
+                        Color::GREEN,
+                    ),
+                    Status::Finished(Ok((processing, packaging, damaged))) => gauge(
+                        ui,
+                        1.0,
+                        format_args!(
+                            "{:.1}s · skipped {damaged} damaged page{}",
+                            (*processing + *packaging).as_secs_f64(),
+                            if *damaged == 1 { "" } else { "s" }
+                        ),
+                        Color::YELLOW,
+                    ),
+                    Status::Finished(Err(error)) => {
+                        gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)
+                    }
+                });
+        }
+        rows.scrollbar(
+            |mut ui: Ui<'_>| ui.insert(Block::new().background(Color::Reset)),
+            |mut ui: Ui<'_>, _| ui.insert(Block::new().background(Color::DARK_GRAY)),
         );
         column
             .child()
@@ -195,8 +185,7 @@ impl ProgressState {
             Key::ArrowDown | Key::Character('j') => 1,
             _ => return,
         };
-        self.scroll
-            .scroll_by(delta, Animation::default(), AnimationOptions::default());
+        self.scroll.scroll_by(delta);
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -211,6 +200,5 @@ impl ProgressState {
 }
 
 fn gauge(mut ui: Ui<'_>, ratio: f64, label: std::fmt::Arguments<'_>, color: Color) {
-    let label = ui.context_mut().renderer.text_run_fmt(label);
     ui.insert(Gauge::new(ratio).filled(color).label(label));
 }

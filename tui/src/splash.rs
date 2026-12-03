@@ -1,7 +1,4 @@
-use blit::{
-    AnimationOptions, Atom, AtomCx, Constraints, Easing, Id, NodeTarget, PhysicalRect, Size, Tween,
-    Widget,
-};
+use blit::{state, AnimationOptions, Easing, Tween, Widget};
 use blit_tui::{
     cell::Cell,
     color::Color,
@@ -31,19 +28,17 @@ impl Widget<TuiContext> for &mut SplashScreen {
     type Response = bool;
 
     fn build(self, mut ui: Ui<'_>) -> bool {
-        if ui.timer(Id::new("splash end"), Duration::from_millis(2500)) {
+        if ui.timer(Duration::from_millis(2500)).fired() {
             return true;
         }
         let brightness = ui.animate(
-            Id::new("splash brightness"),
             1.0,
-            Tween::new(Duration::from_millis(400), Easing::LINEAR),
+            Tween::new(0.4, Easing::LINEAR),
             AnimationOptions::new().initial(0.2),
         );
         let title_progress = ui.animate(
-            Id::new("splash title"),
             1.0,
-            Tween::new(Duration::from_secs(1), Easing::LINEAR),
+            Tween::new(1.0, Easing::LINEAR),
             AnimationOptions::new().initial(0.0),
         );
         let mut root = ui.layout(());
@@ -52,10 +47,10 @@ impl Widget<TuiContext> for &mut SplashScreen {
             brightness,
         });
         if title_progress >= 1.0 {
+            let root_id = root.id();
             let mut title = root
-                .child()
                 .place(
-                    NodeTarget::Parent,
+                    root_id,
                     absolute::place()
                         .target_anchor(Anchor::Center)
                         .child_anchor(Anchor::Center)
@@ -68,10 +63,10 @@ impl Widget<TuiContext> for &mut SplashScreen {
                     .background(Color::Reset)
                     .border(Border::new(Color::MAGENTA).style(BorderStyle::Double)),
             );
+            let title_id = title.id();
             title
-                .child()
                 .place(
-                    NodeTarget::Parent,
+                    title_id,
                     absolute::place()
                         .x(1)
                         .y(1)
@@ -93,58 +88,55 @@ struct SplashImage {
     brightness: f32,
 }
 
-impl Atom<blit_tui::TuiContext> for SplashImage {
-    fn measure(
-        &self,
-        _: &mut AtomCx<'_, blit_tui::TuiContext>,
-        constraints: Constraints<i32>,
-    ) -> Size<i32> {
-        constraints.max
-    }
+impl Widget<TuiContext, state::Insert> for SplashImage {
+    type Response = ();
 
-    fn paint(&self, cx: &mut AtomCx<'_, blit_tui::TuiContext>, area: PhysicalRect) {
-        let context = cx.context_mut();
-        let cell = context.renderer.cell_size();
-        let aspect = self.image.width() as f32 * cell.height as f32
-            / (self.image.height() as f32 * cell.width as f32);
-        let width = ((area.height as f32 * aspect).round() as i32)
-            .min(area.width)
-            .max(0);
-        let height = ((area.width as f32 / aspect).round() as i32)
-            .min(area.height)
-            .max(0);
-        let mut cells = context.renderer.cells(area);
-        cells.clear(Cell::new(' '));
-        if width == 0 || height == 0 {
-            return;
-        }
-        for y in 0..height {
-            for x in 0..width {
-                let pixel_x =
-                    (x as u32 * self.image.width() / width as u32).min(self.image.width() - 1);
-                let sample = |half: u32| {
-                    let pixel_y = ((y as u32 * 2 + half) * self.image.height()
-                        / (height as u32 * 2))
-                        .min(self.image.height() - 1);
-                    let value = self.image.get_pixel(pixel_x, pixel_y).0[0];
-                    let ink = f32::from(255 - value) * self.brightness;
-                    // dithering uses the terminal's foreground and background
-                    let threshold = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
-                        [(y as usize * 2 + half as usize) % 4][x as usize % 4];
-                    ink > (threshold * 16 + 8) as f32
-                };
-                cells.set_cell(
-                    (x + (area.width - width) / 2) as usize,
-                    (y + (area.height - height) / 2) as usize,
-                    Cell::new(match (sample(0), sample(1)) {
-                        (true, true) => '█',
-                        (true, false) => '▀',
-                        (false, true) => '▄',
-                        (false, false) => ' ',
-                    }),
-                );
+    fn build(self, mut ui: Ui<'_, state::Insert>) {
+        ui.paint(move |cx, area| {
+            let context = cx.context_mut();
+            let cell = context.renderer.cell_size();
+            let aspect = self.image.width() as f32 * cell.height as f32
+                / (self.image.height() as f32 * cell.width as f32);
+            let width = ((area.height as f32 * aspect).round() as i32)
+                .min(area.width)
+                .max(0);
+            let height = ((area.width as f32 / aspect).round() as i32)
+                .min(area.height)
+                .max(0);
+            let mut cells = context.renderer.cells(area);
+            cells.clear(Cell::new(' '));
+            if width == 0 || height == 0 {
+                return;
             }
-        }
+            for y in 0..height {
+                for x in 0..width {
+                    let pixel_x =
+                        (x as u32 * self.image.width() / width as u32).min(self.image.width() - 1);
+                    let sample = |half: u32| {
+                        let pixel_y = ((y as u32 * 2 + half) * self.image.height()
+                            / (height as u32 * 2))
+                            .min(self.image.height() - 1);
+                        let value = self.image.get_pixel(pixel_x, pixel_y).0[0];
+                        let ink = f32::from(255 - value) * self.brightness;
+                        // dithering uses the terminal's foreground and background
+                        let threshold =
+                            [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]
+                                [(y as usize * 2 + half as usize) % 4][x as usize % 4];
+                        ink > (threshold * 16 + 8) as f32
+                    };
+                    cells.set_cell(
+                        (x + (area.width - width) / 2) as usize,
+                        (y + (area.height - height) / 2) as usize,
+                        Cell::new(match (sample(0), sample(1)) {
+                            (true, true) => '█',
+                            (true, false) => '▀',
+                            (false, true) => '▄',
+                            (false, false) => ' ',
+                        }),
+                    );
+                }
+            }
+        });
     }
 }
 

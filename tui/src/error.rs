@@ -1,7 +1,7 @@
 use crate::utils::panel;
 use blit_tui::{
     color::Color,
-    layout::{flex, Align, Justify, Pad},
+    layout::{flex, Align, Justify},
     text::{HorizontalAlign, Text, TextOptions, TextWrap},
     Ui,
 };
@@ -32,15 +32,18 @@ impl ErrorInfo {
     }
 
     pub fn show(&self, ui: Ui<'_>) {
-        let mut center = ui.layout(
-            flex::column()
-                .align(Align::Stretch)
-                .justify(Justify::Center),
-        );
-        center.insert(Pad::new(1));
-        let mut message = center.child().layout(flex::column().align(Align::Stretch));
+        let mut center = ui
+            .layout(
+                flex::column()
+                    .align(Align::Stretch)
+                    .justify(Justify::Center),
+            )
+            .pad(1);
+        let mut message = center
+            .child()
+            .layout(flex::column().align(Align::Stretch))
+            .pad(1);
         message.insert(panel(&self.title));
-        message.insert(Pad::new(1));
         for line in &self.message {
             message.child().insert(
                 Text::new(line.as_ref()).color(Color::RED).options(
