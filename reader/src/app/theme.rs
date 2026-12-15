@@ -38,7 +38,6 @@ pub mod sz {
     pub const BTN: f32 = 76.0;
     pub const BTN_LG: f32 = 80.0;
     pub const ROW: f32 = 126.0;
-    pub const ROW_LG: f32 = 142.0;
     pub const TILE: f32 = 152.0;
 }
 

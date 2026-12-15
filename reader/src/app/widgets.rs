@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use blit::{
-    Constraints, ContactId, ContactSource, Interact, InteractCx, LogicalRect, Phase, Sides, Size, Ui, Widget,
+    Constraints, ContactId, ContactSource, Interact, InteractCx, LogicalRect, Phase, Point, Sides, Size, Ui, Widget,
     input::MouseButton, state,
 };
 use blit_gui::{
@@ -287,15 +287,29 @@ impl<C: Context> Interact<C> for HorizontalSwipe {
     }
 }
 
-/// composes alongside interact::press and captures the contact once held past LONG_PRESS_DURATION
+/// composes alongside interact::press and captures the contact once held past duration
 #[derive(Clone, Copy)]
-pub struct LongPress;
+pub struct LongPress {
+    pub duration: Option<Duration>,
+}
+
+impl Default for LongPress {
+    fn default() -> Self {
+        Self {
+            duration: Some(LONG_PRESS_DURATION),
+        }
+    }
+}
 
 impl<C: Context> Interact<C> for LongPress {
     type State = Option<ContactId>;
-    type Response = bool;
+    type Response = Option<Point<f32>>;
 
-    fn update(&self, fired: &mut Option<ContactId>, cx: &mut InteractCx<'_, f32>) -> bool {
+    fn update(&self, fired: &mut Option<ContactId>, cx: &mut InteractCx<'_, f32>) -> Option<Point<f32>> {
+        let Some(duration) = self.duration else {
+            *fired = None;
+            return None;
+        };
         let now = cx.time();
         if let Some(id) = *fired {
             let ended = cx
@@ -305,7 +319,7 @@ impl<C: Context> Interact<C> for LongPress {
             if ended {
                 *fired = None;
             }
-            return false;
+            return None;
         }
         let mut wake = None;
         for mut c in cx.contacts() {
@@ -323,10 +337,10 @@ impl<C: Context> Interact<C> for LongPress {
             if dx * dx + dy * dy >= C::SLOP * C::SLOP {
                 continue;
             }
-            let deadline = c.started + LONG_PRESS_DURATION;
+            let deadline = c.started + duration;
             if now >= deadline && c.capture() {
                 *fired = Some(c.id);
-                return true;
+                return Some(c.origin);
             }
             wake = Some(deadline);
             break;
@@ -334,6 +348,6 @@ impl<C: Context> Interact<C> for LongPress {
         if let Some(deadline) = wake {
             cx.wake_at(deadline);
         }
-        false
+        None
     }
 }

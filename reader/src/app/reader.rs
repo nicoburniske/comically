@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use blit::{Sides, Ui};
@@ -17,7 +18,7 @@ use blit_widget::{
 use super::{
     icons::Glyph,
     theme::{color, sz, text_bold},
-    widgets::{Button, HorizontalSwipe, Scrub, SliderTrack, scrub_ratio},
+    widgets::{Button, HorizontalSwipe, LongPress, Scrub, SliderTrack, scrub_ratio},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, PageOpts, PageSource, decode_page_sync},
@@ -38,6 +39,7 @@ pub struct Reader {
     scrub_preview: Option<usize>,
     opts: PageOpts,
     current: Option<GrayPage>,
+    zoomed: Option<GrayPage>,
     hud_open: bool,
     turns_since_flash: u32,
     worker: &'static DecodeWorker,
@@ -65,6 +67,7 @@ impl Reader {
             scrub_preview: None,
             opts: PageOpts::default(),
             current: None,
+            zoomed: None,
             hud_open: false,
             turns_since_flash: 0,
             worker,
@@ -87,14 +90,15 @@ impl Reader {
         if let Some(p) = self.pages.get(&0) {
             return Some(p.clone());
         }
-        decode_page_sync(&self.source, 0, screen.0, screen.1, self.opts).ok()
+        decode_page_sync(&self.source, 0, screen.0, screen.1, self.opts, None).ok()
     }
 
     fn reload_current(&mut self, screen: (u32, u32)) {
         self.scope.clear();
         self.pages.clear();
         self.page_order.clear();
-        if let Ok(page) = decode_page_sync(&self.source, self.page_index, screen.0, screen.1, self.opts) {
+        self.zoomed = None;
+        if let Ok(page) = decode_page_sync(&self.source, self.page_index, screen.0, screen.1, self.opts, None) {
             self.current = Some(page.clone());
             self.cache_page(self.page_index, page);
         }
@@ -155,11 +159,12 @@ impl Reader {
 
         let screen = ui.screen();
         let (screen_w, screen_h) = (screen.width as u32, screen.height as u32);
-        let (rtl, flash_interval, opts) = {
+        let (rtl, flash_interval, panel_zoom_ms, opts) = {
             let s = ui.context_mut().settings();
             (
                 s.rtl,
                 s.flash_interval,
+                s.panel_zoom_ms,
                 PageOpts {
                     dither: s.dither,
                     contrast: s.contrast,
@@ -173,17 +178,51 @@ impl Reader {
             self.opts = opts;
             self.reload_current((screen_w, screen_h));
         }
-        if let Some(page) = &self.current {
-            ui.insert(page.clone());
-        }
 
+        let long_press = ui.interact(LongPress {
+            duration: panel_zoom_ms.map(|ms| Duration::from_millis(u64::from(ms))),
+        });
         let press = ui.interact(interact::press());
         let tap = press
             .clicked
             .then(|| press.contact.and_then(|id| ui.contact_position(id)))
             .flatten();
 
-        if self.hud_open {
+        let mut zoom_toggled = false;
+        if let Some(pos) = long_press
+            && !self.hud_open
+            && self.zoomed.is_none()
+            && let Some(page) = &self.current
+        {
+            let edge_x = screen.width * 0.04;
+            let edge_y = screen.height * 0.04;
+            let ox = (screen.width - page.width as f32) * 0.5;
+            let oy = (screen.height - page.height as f32) * 0.5;
+            let in_page = pos.x >= ox.max(edge_x)
+                && pos.x <= (ox + page.width as f32).min(screen.width - edge_x)
+                && pos.y >= oy.max(edge_y)
+                && pos.y <= (oy + page.height as f32).min(screen.height - edge_y);
+            if in_page {
+                let u = ((pos.x - ox) / page.width.max(1) as f32).clamp(0.0, 1.0);
+                let v = ((pos.y - oy) / page.height.max(1) as f32).clamp(0.0, 1.0);
+                if let Ok(panel) = decode_page_sync(
+                    &self.source,
+                    self.page_index,
+                    screen_w,
+                    screen_h,
+                    opts,
+                    Some((u, v)),
+                ) {
+                    self.zoomed = Some(panel);
+                    zoom_toggled = true;
+                }
+            }
+        } else if self.zoomed.is_some() {
+            if tap.is_some() || swipe != 0 {
+                self.zoomed = None;
+                zoom_toggled = true;
+            }
+        } else if self.hud_open {
             if tap.is_some() {
                 toggle_hud = true;
             }
@@ -206,6 +245,20 @@ impl Reader {
             } else {
                 toggle_hud = true;
             }
+        }
+
+        if let Some(page) = self.zoomed.as_ref().or(self.current.as_ref()) {
+            ui.insert(page.clone());
+        }
+        if zoom_toggled {
+            self.turns_since_flash += 1;
+            if let Some(interval) = flash_interval
+                && self.turns_since_flash >= interval
+            {
+                self.turns_since_flash = 0;
+                ui.context_mut().request_full_flash();
+            }
+            return true;
         }
 
         let mut ui = ui.layout(flex::column().align(Align::Stretch).justify(Justify::SpaceBetween));
@@ -371,7 +424,7 @@ impl Reader {
         {
             let page = match self.pages.get(&target).cloned() {
                 Some(p) => Ok(p),
-                None => decode_page_sync(&self.source, target, screen_w, screen_h, opts).inspect(|p| {
+                None => decode_page_sync(&self.source, target, screen_w, screen_h, opts, None).inspect(|p| {
                     self.cache_page(target, p.clone());
                 }),
             };

@@ -6,6 +6,7 @@
 mod app;
 mod comic;
 mod font;
+mod panel;
 mod pixel;
 mod platform;
 #[cfg(all(target_arch = "arm", target_feature = "neon"))]

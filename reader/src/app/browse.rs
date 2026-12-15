@@ -563,7 +563,7 @@ fn list_row<C: Context>(
             .child_in(Scope::ROOT, key)
             .item(flex::item().height(sz::ROW));
         let press = ui.interact(interact::press());
-        let held = ui.interact(LongPress);
+        let held = ui.interact(LongPress::default()).is_some();
         let mut row = ui
             .layout(
                 flex::row()
@@ -626,7 +626,7 @@ fn grid_tile<C: Context>(
     let icon = (entry.kind == EntryKind::Folder).then_some(Glyph::Folder);
     let mut ui = grid.child_in(Scope::ROOT, key);
     let press = ui.interact(interact::press());
-    let held = ui.interact(LongPress);
+    let held = ui.interact(LongPress::default()).is_some();
     let badge = progress.map(|p| {
         if p.is_read() {
             CornerBadge::Read

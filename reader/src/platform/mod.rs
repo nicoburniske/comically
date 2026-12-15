@@ -48,6 +48,7 @@ pub struct Settings {
     pub contrast: Contrast,
     pub auto_crop: bool,
     pub rotate_spreads: bool,
+    pub panel_zoom_ms: Option<u32>,
     pub dark_mode: bool,
     pub dir: PathBuf,
     pub cache_dir: Option<PathBuf>,
@@ -66,6 +67,7 @@ impl Settings {
             contrast: Contrast::Off,
             auto_crop: false,
             rotate_spreads: false,
+            panel_zoom_ms: Some(450),
             dark_mode: false,
             dir: start_dir,
             cache_dir: state_file.and_then(|p| p.parent()).map(|p| p.join("thumbs")),
@@ -105,6 +107,15 @@ impl Settings {
                     s.auto_crop = v == "1";
                 } else if let Some(v) = line.strip_prefix("rotate_spreads=") {
                     s.rotate_spreads = v == "1";
+                } else if let Some(v) = line.strip_prefix("panel_zoom=") {
+                    match v {
+                        "off" => s.panel_zoom_ms = None,
+                        n => {
+                            if let Ok(ms) = n.parse::<u32>() {
+                                s.panel_zoom_ms = Some(ms.clamp(150, 2000));
+                            }
+                        }
+                    }
                 } else if let Some(v) = line.strip_prefix("dark=") {
                     s.dark_mode = v == "1";
                 } else if let Some(path) = line.strip_prefix("last_book=") {
@@ -151,8 +162,12 @@ impl Settings {
                 Some(n) => n.to_string(),
                 None => "off".into(),
             };
+            let panel_zoom = match self.panel_zoom_ms {
+                Some(n) => n.to_string(),
+                None => "off".into(),
+            };
             let mut out = format!(
-                "dir={}\nview={view}\nrtl={rtl}\nflash={flash}\ndither={dither}\ncontrast={contrast}\nauto_crop={auto_crop}\nrotate_spreads={rotate_spreads}\ndark={dark}\n",
+                "dir={}\nview={view}\nrtl={rtl}\nflash={flash}\ndither={dither}\ncontrast={contrast}\nauto_crop={auto_crop}\nrotate_spreads={rotate_spreads}\npanel_zoom={panel_zoom}\ndark={dark}\n",
                 self.dir.to_string_lossy()
             );
             if let Some(book) = &self.last_book {

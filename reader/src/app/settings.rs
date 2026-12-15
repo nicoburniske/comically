@@ -20,7 +20,7 @@ use crate::{
 
 pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &mut super::browse::Browse) {
     let screen = ui.screen();
-    let (rtl, view, flash_interval, dither, contrast, auto_crop, rotate_spreads, cache_files, cache_bytes) = {
+    let (rtl, view, flash_interval, dither, contrast, auto_crop, rotate_spreads, panel_zoom_ms, cache_files, cache_bytes) = {
         let s = ui.context_mut().settings();
         let (files, bytes) = *state
             .cache_stats
@@ -33,6 +33,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
             s.contrast,
             s.auto_crop,
             s.rotate_spreads,
+            s.panel_zoom_ms,
             files,
             bytes,
         )
@@ -138,16 +139,32 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         page.context_mut().settings().rotate_spreads = sel == 1;
     }
 
-    // 08 thumbnail cache
+    // 08 panel zoom
+    let zoom_idx = match panel_zoom_ms {
+        Some(ms) if ms <= 350 => 0,
+        Some(ms) if ms <= 550 => 1,
+        Some(_) => 2,
+        None => 3,
+    };
+    if let Some(sel) = setting_row(&mut page, "08", "PANEL ZOOM", &["0.3S", "0.5S", "0.7S", "OFF"], zoom_idx) {
+        page.context_mut().settings().panel_zoom_ms = match sel {
+            0 => Some(300),
+            1 => Some(450),
+            2 => Some(700),
+            _ => None,
+        };
+    }
+
+    // 09 thumbnail cache
     {
         let mut row = page
             .child()
-            .item(flex::item().height(sz::ROW_LG))
+            .item(flex::item().height(sz::ROW))
             .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
         {
             let mut left = row.child().layout(flex::row().gap(sz::MD).align(Align::Center));
             left.child().insert(
-                Text::new("08")
+                Text::new("09")
                     .style(text(sz::TEXT_SM, color::MUTED))
                     .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
             );
@@ -221,7 +238,7 @@ fn setting_row<C: Context>(
     {
         let mut row = parent
             .child()
-            .item(flex::item().height(sz::ROW_LG))
+            .item(flex::item().height(sz::ROW))
             .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
         {
             let mut left = row.child().layout(flex::row().gap(sz::MD).align(Align::Center));

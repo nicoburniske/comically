@@ -125,6 +125,7 @@ impl App {
             screen.0,
             screen.1,
             crate::comic::PageOpts::default(),
+            None,
         )
         .ok()
     }

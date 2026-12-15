@@ -114,7 +114,7 @@ impl DecodeWorker {
                         w,
                         h,
                         opts,
-                    } => decode_page(&source, index, w, h, opts, &mut scratch).ok(),
+                    } => decode_page(&source, index, w, h, opts, None, &mut scratch).ok(),
                     DecodeJob::Thumb {
                         entry,
                         w,
@@ -252,7 +252,7 @@ fn load_or_decode_thumb(
     }
 
     let source = PageSource::open(entry).ok()?;
-    let page = decode_page(&source, 0, max_w, max_h, PageOpts::default(), scratch).ok()?;
+    let page = decode_page(&source, 0, max_w, max_h, PageOpts::default(), None, scratch).ok()?;
 
     if let Some(path) = &cache_path
         && let Ok(mut f) = File::create(path)
@@ -413,9 +413,10 @@ pub fn decode_page_sync(
     target_w: u32,
     target_h: u32,
     opts: PageOpts,
+    panel_point: Option<(f32, f32)>,
 ) -> Result<GrayPage, String> {
     let mut scratch = DecodeScratch::default();
-    decode_page(source, index, target_w, target_h, opts, &mut scratch)
+    decode_page(source, index, target_w, target_h, opts, panel_point, &mut scratch)
 }
 
 fn decode_page(
@@ -424,6 +425,7 @@ fn decode_page(
     target_w: u32,
     target_h: u32,
     opts: PageOpts,
+    panel_point: Option<(f32, f32)>,
     scratch: &mut DecodeScratch,
 ) -> Result<GrayPage, String> {
     source.read_bytes(index, &mut scratch.encoded)?;
@@ -507,9 +509,27 @@ fn decode_page(
         }
     }
 
+    let rotated = opts.rotate_spreads && src_w > src_h;
+    if let Some((u, v)) = panel_point {
+        let (su, sv) = if rotated {
+            if opts.rtl { (v, 1.0 - u) } else { (1.0 - v, u) }
+        } else {
+            (u, v)
+        };
+        let rect = crate::panel::detect_panel(&scratch.luma, src_w, src_h, su, sv);
+        if rect.w < src_w || rect.h < src_h {
+            for y in 0..rect.h {
+                let src_start = (rect.y + y) * src_w + rect.x;
+                scratch.luma.copy_within(src_start..src_start + rect.w, y * rect.w);
+            }
+            src_w = rect.w;
+            src_h = rect.h;
+        }
+    }
+
     let tw = target_w as usize;
     let th = target_h as usize;
-    let (dst_w, dst_h, mut canvas) = if opts.rotate_spreads && src_w > src_h {
+    let (dst_w, dst_h, mut canvas) = if rotated {
         let (rw, rh) = fit_dimensions(src_w, src_h, th, tw);
         scratch.rot.resize(rw * rh, 255);
         if src_w == rw && src_h == rh {
