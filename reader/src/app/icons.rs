@@ -14,7 +14,6 @@ pub enum Glyph {
     Refresh,
     Power,
     Back,
-    Up,
     Grid,
     List,
     Folder,
@@ -241,18 +240,6 @@ fn paint_glyph<C: Context>(cx: &mut C, area: LogicalRect, glyph: Glyph, size: f3
             let (x2, y2) = pt(5.5, 12.0);
             let (x3, y3) = pt(11.5, 6.0);
             let (x4, y4) = pt(11.5, 18.0);
-            pb.move_to(x1, y1)
-                .line_to(x2, y2)
-                .move_to(x3, y3)
-                .line_to(x2, y2)
-                .line_to(x4, y4);
-            pb.path().fill(color).stroke(stroke).paint(cx);
-        }
-        Glyph::Up => {
-            let (x1, y1) = pt(12.0, 19.0);
-            let (x2, y2) = pt(12.0, 5.5);
-            let (x3, y3) = pt(6.0, 11.5);
-            let (x4, y4) = pt(18.0, 11.5);
             pb.move_to(x1, y1)
                 .line_to(x2, y2)
                 .move_to(x3, y3)

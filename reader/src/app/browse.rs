@@ -77,21 +77,19 @@ impl<C: Context> Widget<C> for &mut Browse {
         }
 
         let mut page = ui
-            .layout(flex::column().gap(sz::MD).align(Align::Stretch))
-            .pad(Sides::xy(sz::XL, sz::LG));
+            .layout(flex::column().gap(sz::XL).align(Align::Stretch))
+            .pad(Sides::xy(56.0, 48.0));
         let screen = page.screen();
         let view = page.context_mut().settings().view;
         let has_parent = self.dir.parent().is_some();
-        let up_offset = usize::from(has_parent);
-        let total_items = self.entries.len() + up_offset;
+        let total_items = self.entries.len();
         let total_pages = total_items.div_ceil(ITEMS_PER_PAGE).max(1);
         let start = self.page * ITEMS_PER_PAGE;
         let end = (start + ITEMS_PER_PAGE).min(total_items);
 
         if view == LibraryView::Grid {
             let (tw, th) = thumb_size(screen.width as u32, screen.height as u32);
-            for i in start.saturating_sub(up_offset)..end.saturating_sub(up_offset) {
-                let entry = &self.entries[i];
+            for entry in &self.entries[start..end] {
                 if entry.kind == EntryKind::Folder || self.thumbs.contains_key(&entry.path) {
                     continue;
                 }
@@ -113,28 +111,58 @@ impl<C: Context> Widget<C> for &mut Browse {
             }
         }
 
-        let dir_label = self.dir.to_string_lossy();
+        let dir_label = self
+            .dir
+            .file_name()
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string_lossy())
+            .unwrap_or_else(|| self.dir.to_string_lossy());
         let mut event = Event::None;
 
         // header
         {
             let mut hdr = page
                 .child()
-                .layout(flex::column().gap(sz::MD).align(Align::Stretch));
+                .layout(flex::column().gap(sz::LG).align(Align::Stretch));
             {
                 let mut row = hdr
                     .child()
-                    .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
-                row.child().item(flex::item().grow()).insert(
-                    Text::new(&dir_label)
-                        .style(text_bold(sz::TEXT_LG, color::FG))
-                        .options(
-                            TextOptions::new()
-                                .overflow(TextOverflow::Ellipsis)
-                                .vertical_align(VerticalAlign::Center),
-                        ),
-                );
-                let mut actions = row.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+                    .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
+                if has_parent {
+                    let mut ui = row
+                        .child()
+                        .hit(Sides::all(sz::HIT))
+                        .item(flex::item().grow().height(sz::BTN_LG));
+                    let press = ui.interact(interact::press());
+                    let fg = if press.active { color::MUTED } else { color::FG };
+                    let mut back = ui.layout(flex::row().gap(sz::MD).align(Align::Center));
+                    back.child()
+                        .item(flex::item().width(sz::BTN_LG).height(sz::BTN_LG))
+                        .insert(Icon::new(Glyph::ChevronLeft, (sz::BTN_LG * 0.48).round(), fg));
+                    back.child().item(flex::item().grow()).insert(
+                        Text::new(&dir_label)
+                            .style(text_bold(sz::TEXT_XL, fg))
+                            .options(
+                                TextOptions::new()
+                                    .overflow(TextOverflow::Ellipsis)
+                                    .vertical_align(VerticalAlign::Center),
+                            ),
+                    );
+                    if press.clicked {
+                        event = Event::GoUp;
+                    }
+                } else {
+                    row.child().item(flex::item().grow().height(sz::BTN_LG)).insert(
+                        Text::new(&dir_label)
+                            .style(text_bold(sz::TEXT_XL, color::FG))
+                            .options(
+                                TextOptions::new()
+                                    .overflow(TextOverflow::Ellipsis)
+                                    .vertical_align(VerticalAlign::Center),
+                            ),
+                    );
+                }
+                let mut actions = row.child().layout(flex::row().gap(sz::MD).align(Align::Center));
                 let view_glyph = if view == LibraryView::List { Glyph::Grid } else { Glyph::List };
                 if actions
                     .child()
@@ -173,17 +201,10 @@ impl<C: Context> Widget<C> for &mut Browse {
                     );
             } else if view == LibraryView::List {
                 let mut list = content.layout(flex::column().align(Align::Stretch));
-                for slot in start..end {
-                    if up_offset == 1 && slot == 0 {
-                        if list_row(&mut list, usize::MAX, None, None).0 {
-                            event = Event::GoUp;
-                        }
-                        continue;
-                    }
-                    let idx = slot - up_offset;
+                for idx in start..end {
                     let entry = &self.entries[idx];
                     let prog = list.context_mut().settings().progress.get(&entry.path).copied();
-                    let (clicked, held) = list_row(&mut list, idx, Some(entry), prog);
+                    let (clicked, held) = list_row(&mut list, idx, entry, prog);
                     if held {
                         event = Event::LongPress(idx);
                     } else if clicked {
@@ -194,20 +215,13 @@ impl<C: Context> Widget<C> for &mut Browse {
                 let mut grid = content.layout(UniformGrid {
                     cols: GRID_COLS,
                     rows: GRID_ROWS,
-                    gap: sz::XL,
+                    gap: 44.0,
                 });
-                for slot in start..end {
-                    if up_offset == 1 && slot == 0 {
-                        if grid_tile(&mut grid, usize::MAX, None, None, None).0 {
-                            event = Event::GoUp;
-                        }
-                        continue;
-                    }
-                    let idx = slot - up_offset;
+                for idx in start..end {
                     let entry = &self.entries[idx];
                     let thumb = self.thumbs.get(&entry.path).and_then(Clone::clone);
                     let prog = grid.context_mut().settings().progress.get(&entry.path).copied();
-                    let (clicked, held) = grid_tile(&mut grid, idx, thumb, Some(entry), prog);
+                    let (clicked, held) = grid_tile(&mut grid, idx, thumb, entry, prog);
                     if held {
                         event = Event::LongPress(idx);
                     } else if clicked {
@@ -229,13 +243,13 @@ impl<C: Context> Widget<C> for &mut Browse {
         {
             let mut fcol = page
                 .child()
-                .layout(flex::column().gap(sz::SM).align(Align::Stretch));
+                .layout(flex::column().gap(sz::LG).align(Align::Stretch));
             fcol.child()
                 .item(flex::item().height(sz::RULE))
                 .insert(Rectangle::new().background(color::RULE));
             let mut footer = fcol
                 .child()
-                .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
+                .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
             if footer.child().build(
                 Button::new()
                     .label("PREV")
@@ -283,7 +297,7 @@ impl<C: Context> Widget<C> for &mut Browse {
                             }
                             self.thumbs.remove(&entry.path);
                             self.entries = scan_dir(&self.dir);
-                            let max_page = (self.entries.len() + up_offset).div_ceil(ITEMS_PER_PAGE).saturating_sub(1);
+                            let max_page = self.entries.len().div_ceil(ITEMS_PER_PAGE).saturating_sub(1);
                             self.page = self.page.min(max_page);
                             page.context_mut().request_full_flash();
                         }
@@ -321,7 +335,11 @@ impl<C: Context> Widget<C> for &mut Browse {
             }
             Event::GoUp => {
                 if let Some(parent) = self.dir.parent().map(PathBuf::from) {
+                    let prev = self.dir.clone();
                     self.set_dir(parent.clone());
+                    if let Some(pos) = self.entries.iter().position(|e| e.path == prev) {
+                        self.page = pos / ITEMS_PER_PAGE;
+                    }
                     page.context_mut().settings().dir = parent;
                     page.context_mut().request_full_flash();
                 }
@@ -536,24 +554,16 @@ fn item_menu<C: Context>(
 fn list_row<C: Context>(
     list: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
     key: usize,
-    entry: Option<&BrowseEntry>,
+    entry: &BrowseEntry,
     progress: Option<BookProgress>,
 ) -> (bool, bool) {
-    let (icon, title, item_count, allow_long) = match entry {
-        Some(e) => (
-            (e.kind == EntryKind::Folder).then_some(Glyph::Folder),
-            e.title.as_str(),
-            e.item_count,
-            true,
-        ),
-        None => (Some(Glyph::Up), "..", None, false),
-    };
+    let icon = (entry.kind == EntryKind::Folder).then_some(Glyph::Folder);
     let ev = {
         let mut ui = list
             .child_in(Scope::ROOT, key)
             .item(flex::item().height(sz::ROW));
         let press = ui.interact(interact::press());
-        let held = allow_long && ui.interact(LongPress);
+        let held = ui.interact(LongPress);
         let mut row = ui
             .layout(
                 flex::row()
@@ -567,7 +577,7 @@ fn list_row<C: Context>(
             row.child().insert(Icon::new(glyph, sz::ICON_MD, color::FG));
         }
         row.child().item(flex::item().grow()).insert(
-            Text::new(title)
+            Text::new(&entry.title)
                 .style(text_bold(sz::TEXT_MD, color::FG))
                 .options(
                     TextOptions::new()
@@ -576,7 +586,7 @@ fn list_row<C: Context>(
                 ),
         );
         let mut meta = row.child().layout(flex::row().gap(sz::SM).align(Align::Center));
-        match (progress, item_count) {
+        match (progress, entry.item_count) {
             (Some(p), _) if p.is_read() => {
                 meta.child().insert(Icon::new(Glyph::Check, sz::ICON_SM, color::FG));
             }
@@ -610,21 +620,13 @@ fn grid_tile<C: Context>(
     grid: &mut Ui<'_, C, blit::state::Open<UniformGrid>>,
     key: usize,
     thumb: Option<GrayPage>,
-    entry: Option<&BrowseEntry>,
+    entry: &BrowseEntry,
     progress: Option<BookProgress>,
 ) -> (bool, bool) {
-    let (icon, title, item_count, allow_long) = match entry {
-        Some(e) => (
-            (e.kind == EntryKind::Folder).then_some(Glyph::Folder),
-            e.title.as_str(),
-            e.item_count,
-            true,
-        ),
-        None => (Some(Glyph::Up), "..", None, false),
-    };
+    let icon = (entry.kind == EntryKind::Folder).then_some(Glyph::Folder);
     let mut ui = grid.child_in(Scope::ROOT, key);
     let press = ui.interact(interact::press());
-    let held = allow_long && ui.interact(LongPress);
+    let held = ui.interact(LongPress);
     let badge = progress.map(|p| {
         if p.is_read() {
             CornerBadge::Read
@@ -661,7 +663,7 @@ fn grid_tile<C: Context>(
             inner.child().insert(Icon::new(glyph, sz::ICON_LG, color::FG));
         }
         inner.child().insert(
-            Text::new(title)
+            Text::new(&entry.title)
                 .style(text_bold(sz::TEXT_XL, color::FG))
                 .options(
                     TextOptions::new()
@@ -669,7 +671,7 @@ fn grid_tile<C: Context>(
                         .horizontal_align(HorizontalAlign::Center),
                 ),
         );
-        if let Some(n) = item_count {
+        if let Some(n) = entry.item_count {
             let mut row = inner.child().layout(flex::row().gap(sz::XS).align(Align::Center));
             row.child().insert(Icon::new(Glyph::File, sz::ICON_SM, color::MUTED));
             row.child().insert(
