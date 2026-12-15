@@ -369,7 +369,7 @@ mod window {
                     match &event.logical_key {
                         Key::Named(NamedKey::Escape) => event_loop.exit(),
                         Key::Character(c) if c.eq_ignore_ascii_case("s") => {
-                            if let Some(cover) = self.app.sleep_cover(&mut self.cx, (self.panel_w, self.panel_h)) {
+                            if let Some(cover) = self.app.sleep_cover(&mut self.cx) {
                                 use blit_cpu::PixelBuffer;
                                 let buf = self.cx.renderer.buffer_mut();
                                 for y in 0..buf.height() {
@@ -411,7 +411,7 @@ mod window {
             let _ = proxy.send_event(());
         });
 
-        let mut app = App::new(initial_dir, executor.root());
+        let mut app = App::new(initial_dir, (cli.width, cli.height), executor.root());
         app.resume_if_needed(&cx.settings);
 
         let mut sim = SimApp {

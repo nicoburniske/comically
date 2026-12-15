@@ -307,7 +307,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
             }
         }
     });
-    let mut app = App::new(initial_dir, executor.root());
+    let mut app = App::new(initial_dir, (info.width, info.height), executor.root());
     app.resume_if_needed(&cx.settings);
     let screen = LogicalSize::new(info.width as f32, info.height as f32);
 
@@ -332,7 +332,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
                 PowerEvent::Sleep => {
                     sleeping = true;
                     cx.settings.save(cli.state_file.as_deref());
-                    if let Some(cover) = app.sleep_cover(&mut cx, (info.width, info.height)) {
+                    if let Some(cover) = app.sleep_cover(&mut cx) {
                         let buf = cx.renderer.buffer_mut();
                         for y in 0..buf.height() {
                             buf.line_mut(y).fill(Gray8(255));

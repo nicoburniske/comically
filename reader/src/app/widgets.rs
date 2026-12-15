@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use blit::{
-    Constraints, ContactId, ContactSource, Interact, InteractCx, LogicalRect, Phase, Point, Sides, Size, Ui, Widget,
-    input::MouseButton, state,
+    Axis, Constraints, ContactId, ContactSource, Fit, Interact, InteractCx, LayoutCx, LogicalRect, Phase, Point, Sides,
+    Size, Ui, Widget, input::MouseButton, state,
 };
 use blit_gui::{
     path::{PathBuilder, Stroke},
@@ -263,6 +263,60 @@ impl<C: Context> Interact<C> for PullDown {
             }
         }
         false
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PullUp {
+    pub bottom_band: f32,
+}
+
+impl<C: Context> Interact<C> for PullUp {
+    type State = ();
+    type Response = bool;
+
+    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> bool {
+        for contact in cx.contacts() {
+            if contact.phase == Phase::Ended && contact.free {
+                let dx = contact.position.x - contact.origin.x;
+                let dy = contact.origin.y - contact.position.y;
+                if contact.origin.y >= self.bottom_band && dy >= 90.0 && dy > dx.abs() * 1.2 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// fixed cols by rows grid where every cell gets an equal share of the extent regardless of content
+pub struct UniformGrid {
+    pub cols: usize,
+    pub rows: usize,
+    pub gap: f32,
+}
+
+impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
+    type Item = ();
+
+    fn fit(&self, _: &mut LayoutCx<'_, C>, _: Axis) -> Fit<f32> {
+        Fit::ZERO
+    }
+
+    fn distribute(&self, cx: &mut LayoutCx<'_, C>, axis: Axis, extent: f32) {
+        let tracks = match axis {
+            Axis::Horizontal => self.cols,
+            Axis::Vertical => self.rows,
+        };
+        let cell = ((extent - self.gap * (tracks - 1) as f32) / tracks as f32).floor().max(0.0);
+        for (i, child) in cx.children().enumerate() {
+            let track = match axis {
+                Axis::Horizontal => i % self.cols,
+                Axis::Vertical => i / self.cols,
+            };
+            cx.set_extent(child, cell);
+            cx.set_offset(child, track as f32 * (cell + self.gap));
+        }
     }
 }
 

@@ -174,9 +174,6 @@ impl TouchInput {
                     if self.tracking_id >= 0 {
                         let phase = if self.down { TouchPhase::Move } else { TouchPhase::Down };
                         self.down = true;
-                        if phase == TouchPhase::Down {
-                            eprintln!("touch down raw=({}, {}) -> ({:.0}, {:.0})", self.raw_x, self.raw_y, position.x, position.y);
-                        }
                         let ev = Input::Touch {
                             id: 0,
                             position,
@@ -198,7 +195,6 @@ impl TouchInput {
                         }
                     } else if self.down {
                         self.down = false;
-                        eprintln!("touch up   raw=({}, {}) -> ({:.0}, {:.0})", self.raw_x, self.raw_y, position.x, position.y);
                         self.queue.push_back(Input::Touch {
                             id: 0,
                             position,

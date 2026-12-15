@@ -63,8 +63,8 @@ pub enum Overlay {
 }
 
 impl App {
-    pub fn new(initial_dir: PathBuf, root_scope: TaskScope<App>) -> Self {
-        let worker = DecodeWorker::spawn();
+    pub fn new(initial_dir: PathBuf, screen: (u32, u32), root_scope: TaskScope<App>) -> Self {
+        let worker = DecodeWorker::spawn(screen);
         let browse_scope = root_scope.map(|app: &mut App| Some(&mut app.browse));
         let browse = Browse::new(initial_dir, worker, browse_scope);
 
@@ -102,9 +102,9 @@ impl App {
         self.open_comic(&entry, start_page);
     }
 
-    pub fn sleep_cover<C: Context>(&self, cx: &mut C, screen: (u32, u32)) -> Option<GrayPage> {
-        if let Some(reader) = &self.reader {
-            return reader.cover(screen);
+    pub fn sleep_cover<C: Context>(&mut self, cx: &mut C) -> Option<GrayPage> {
+        if let Some(reader) = &mut self.reader {
+            return reader.cover();
         }
         let path = cx.settings().last_book.clone()?;
         let kind = if path.is_dir() {
@@ -119,15 +119,10 @@ impl App {
             item_count: None,
         };
         let source = crate::comic::PageSource::open(&entry).ok()?;
-        crate::comic::decode_page_sync(
-            &source,
-            0,
-            screen.0,
-            screen.1,
-            crate::comic::PageOpts::default(),
-            None,
-        )
-        .ok()
+        self.state
+            .worker
+            .decode_page_sync(&source, 0, crate::comic::PageOpts::default(), None)
+            .ok()
     }
 
     fn open_comic(

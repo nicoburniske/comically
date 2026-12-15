@@ -61,8 +61,7 @@ pub enum DecodeJob {
     Page {
         source: PageSource,
         index: usize,
-        w: u32,
-        h: u32,
+        size: Option<(u32, u32)>,
         opts: PageOpts,
     },
     Thumb {
@@ -80,15 +79,17 @@ struct Shared {
     wakers: Vec<(u64, Waker)>,
 }
 
-/// single background decode thread with priority queue and cancel on drop futures
+/// background decode thread pool with priority queue and cancel on drop futures
 pub struct DecodeWorker {
+    screen: (u32, u32),
     shared: Mutex<Shared>,
     condvar: Condvar,
 }
 
 impl DecodeWorker {
-    pub fn spawn() -> &'static Self {
+    pub fn spawn(screen: (u32, u32)) -> &'static Self {
         let worker: &'static Self = Box::leak(Box::new(Self {
+            screen,
             shared: Mutex::new(Shared {
                 next_id: 1,
                 queue: VecDeque::new(),
@@ -97,46 +98,66 @@ impl DecodeWorker {
             }),
             condvar: Condvar::new(),
         }));
-        thread::spawn(move || {
-            let mut scratch = DecodeScratch::default();
-            loop {
-                let (id, job) = {
-                    let mut guard = worker.shared.lock().unwrap();
-                    while guard.queue.is_empty() {
-                        guard = worker.condvar.wait(guard).unwrap();
+        let threads = thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
+        for _ in 0..threads {
+            thread::spawn(move || {
+                let mut scratch = DecodeScratch::default();
+                loop {
+                    let (id, job) = {
+                        let mut guard = worker.shared.lock().unwrap();
+                        while guard.queue.is_empty() {
+                            guard = worker.condvar.wait(guard).unwrap();
+                        }
+                        guard.queue.pop_front().unwrap()
+                    };
+                    let result = match job {
+                        DecodeJob::Page {
+                            source,
+                            index,
+                            size,
+                            opts,
+                        } => {
+                            let (w, h) = size.unwrap_or(worker.screen);
+                            decode_page(&source, index, w, h, opts, None, &mut scratch).ok()
+                        }
+                        DecodeJob::Thumb {
+                            entry,
+                            w,
+                            h,
+                            cache_dir,
+                        } => load_or_decode_thumb(&entry, w, h, cache_dir.as_deref(), &mut scratch),
+                    };
+                    let waker = {
+                        let mut guard = worker.shared.lock().unwrap();
+                        guard.done.push((id, result));
+                        guard
+                            .wakers
+                            .iter()
+                            .position(|(k, _)| *k == id)
+                            .map(|i| guard.wakers.swap_remove(i).1)
+                    };
+                    if let Some(waker) = waker {
+                        waker.wake();
                     }
-                    guard.queue.pop_front().unwrap()
-                };
-                let result = match job {
-                    DecodeJob::Page {
-                        source,
-                        index,
-                        w,
-                        h,
-                        opts,
-                    } => decode_page(&source, index, w, h, opts, None, &mut scratch).ok(),
-                    DecodeJob::Thumb {
-                        entry,
-                        w,
-                        h,
-                        cache_dir,
-                    } => load_or_decode_thumb(&entry, w, h, cache_dir.as_deref(), &mut scratch),
-                };
-                let waker = {
-                    let mut guard = worker.shared.lock().unwrap();
-                    guard.done.push((id, result));
-                    guard
-                        .wakers
-                        .iter()
-                        .position(|(k, _)| *k == id)
-                        .map(|i| guard.wakers.swap_remove(i).1)
-                };
-                if let Some(waker) = waker {
-                    waker.wake();
                 }
-            }
-        });
+            });
+        }
         worker
+    }
+
+    pub fn screen(&self) -> (u32, u32) {
+        self.screen
+    }
+
+    pub fn decode_page_sync(
+        &self,
+        source: &PageSource,
+        index: usize,
+        opts: PageOpts,
+        panel_point: Option<(f32, f32)>,
+    ) -> Result<GrayPage, String> {
+        let mut scratch = DecodeScratch::default();
+        decode_page(source, index, self.screen.0, self.screen.1, opts, panel_point, &mut scratch)
     }
 
     pub fn submit(&'static self, job: DecodeJob, urgent: bool) -> DecodeFuture {
@@ -407,18 +428,6 @@ struct Tap {
     len: usize,
 }
 
-pub fn decode_page_sync(
-    source: &PageSource,
-    index: usize,
-    target_w: u32,
-    target_h: u32,
-    opts: PageOpts,
-    panel_point: Option<(f32, f32)>,
-) -> Result<GrayPage, String> {
-    let mut scratch = DecodeScratch::default();
-    decode_page(source, index, target_w, target_h, opts, panel_point, &mut scratch)
-}
-
 fn decode_page(
     source: &PageSource,
     index: usize,
@@ -569,10 +578,10 @@ fn decode_page(
         (out_w, out_h, canvas)
     } else {
         let (dst_w, dst_h) = fit_dimensions(src_w, src_h, tw, th);
-        let mut canvas = vec![255u8; dst_w * dst_h];
-        if src_w == dst_w && src_h == dst_h {
-            canvas.copy_from_slice(&scratch.luma[..dst_w * dst_h]);
+        let canvas = if src_w == dst_w && src_h == dst_h {
+            scratch.luma[..dst_w * dst_h].to_vec()
         } else {
+            let mut canvas = vec![255u8; dst_w * dst_h];
             resize_luma_into(
                 &scratch.luma,
                 src_w,
@@ -582,7 +591,8 @@ fn decode_page(
                 dst_h,
                 &mut scratch.resize,
             );
-        }
+            canvas
+        };
         (dst_w, dst_h, canvas)
     };
 
@@ -672,6 +682,10 @@ fn rgba_to_luma_simd(rgba: &[u8], out: &mut [u8]) {
 fn fit_dimensions(src_w: usize, src_h: usize, max_w: usize, max_h: usize) -> (usize, usize) {
     if src_w == 0 || src_h == 0 || max_w == 0 || max_h == 0 {
         return (1, 1);
+    }
+    // skip tiny upscales so native res pages stay 1:1 sharp and avoid a full resize pass
+    if src_w <= max_w && src_h <= max_h && (src_w * 100 >= max_w * 96 || src_h * 100 >= max_h * 96) {
+        return (src_w, src_h);
     }
     let sx = max_w as f32 / src_w as f32;
     let sy = max_h as f32 / src_h as f32;

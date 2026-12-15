@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blit::{Axis, Fit, Id, LayoutCx, Scope, Sides, Ui, Widget, state};
+use blit::{Id, Scope, Sides, Ui, Widget, state};
 use blit_executor::TaskScope;
 use blit_gui::{
     rectangle::Rectangle,
@@ -22,7 +22,7 @@ use blit_widget::{
 use super::{
     icons::{CornerBadge, Glyph, Icon},
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, ButtonKind, HorizontalSwipe, LongPress},
+    widgets::{Button, ButtonKind, HorizontalSwipe, LongPress, UniformGrid},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, scan_dir},
@@ -691,35 +691,4 @@ fn thumb_size(screen_w: u32, screen_h: u32) -> (u32, u32) {
     let w = ((screen_w.saturating_sub(160)) / GRID_COLS as u32).clamp(120, 380);
     let h = ((screen_h.saturating_sub(360)) / GRID_ROWS as u32).clamp(160, 480);
     (w, h)
-}
-
-/// fixed cols by rows grid where every cell gets an equal share of the extent regardless of content
-struct UniformGrid {
-    cols: usize,
-    rows: usize,
-    gap: f32,
-}
-
-impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
-    type Item = ();
-
-    fn fit(&self, _: &mut LayoutCx<'_, C>, _: Axis) -> Fit<f32> {
-        Fit::ZERO
-    }
-
-    fn distribute(&self, cx: &mut LayoutCx<'_, C>, axis: Axis, extent: f32) {
-        let tracks = match axis {
-            Axis::Horizontal => self.cols,
-            Axis::Vertical => self.rows,
-        };
-        let cell = ((extent - self.gap * (tracks - 1) as f32) / tracks as f32).floor().max(0.0);
-        for (i, child) in cx.children().enumerate() {
-            let track = match axis {
-                Axis::Horizontal => i % self.cols,
-                Axis::Vertical => i / self.cols,
-            };
-            cx.set_extent(child, cell);
-            cx.set_offset(child, track as f32 * (cell + self.gap));
-        }
-    }
 }
