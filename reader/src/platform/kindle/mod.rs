@@ -72,6 +72,7 @@ struct BatteryCache {
 struct KindleContext {
     renderer: Renderer<DirectBuffer, Scanline>,
     brightness: u8,
+    auto_brightness: Option<bool>,
     warmth: u8,
     battery_cache: Cell<BatteryCache>,
     settings: Settings,
@@ -129,6 +130,20 @@ impl Context for KindleContext {
         if next != self.brightness {
             self.brightness = next;
             lipc_set_int("com.lab126.powerd", "flIntensity", i32::from(self.brightness));
+        }
+    }
+
+    fn auto_brightness(&self) -> Option<bool> {
+        self.auto_brightness
+    }
+
+    fn set_auto_brightness(&mut self, enabled: bool) {
+        if self.auto_brightness != Some(enabled) {
+            self.auto_brightness = Some(enabled);
+            lipc_set_int("com.lab126.powerd", "flAuto", i32::from(enabled));
+            if let Some(b) = lipc_get_u8("com.lab126.powerd", "flIntensity") {
+                self.brightness = b.min(24);
+            }
         }
     }
 
@@ -198,6 +213,9 @@ fn lipc_get_u8(service: &str, prop: &str) -> Option<u8> {
         .args([service, prop])
         .output()
         .ok()?;
+    if !out.status.success() {
+        return None;
+    }
     std::str::from_utf8(&out.stdout).ok()?.trim().parse().ok()
 }
 
@@ -250,6 +268,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
     let mut cx = KindleContext {
         renderer,
         brightness: lipc_get_u8("com.lab126.powerd", "flIntensity").unwrap_or(12),
+        auto_brightness: lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0),
         warmth: lipc_get_u8("com.lab126.powerd", "currentAmberLevel").unwrap_or(0),
         battery_cache: Cell::new(BatteryCache::default()),
         settings,
@@ -334,6 +353,10 @@ pub fn run(cli: Cli) -> Result<(), String> {
                 }
                 PowerEvent::Wake => {
                     sleeping = false;
+                    if let Some(b) = lipc_get_u8("com.lab126.powerd", "flIntensity") {
+                        cx.brightness = b.min(24);
+                    }
+                    cx.auto_brightness = lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0);
                     cx.request_full_flash();
                     last_activity_poke = Instant::now();
                     pending_input = Input::None;

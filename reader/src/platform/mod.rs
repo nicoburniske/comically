@@ -31,6 +31,8 @@ pub trait Context:
 {
     fn brightness(&self) -> u8;
     fn set_brightness(&mut self, value: u8);
+    fn auto_brightness(&self) -> Option<bool>;
+    fn set_auto_brightness(&mut self, enabled: bool);
     fn warmth(&self) -> u8;
     fn set_warmth(&mut self, value: u8);
     fn battery(&self) -> Option<(u8, bool)>;

@@ -17,6 +17,7 @@ use crate::platform::Context;
 
 pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
     let brightness = ui.context_mut().brightness();
+    let auto_brightness = ui.context_mut().auto_brightness();
     let warmth = ui.context_mut().warmth();
     let battery = ui.context_mut().battery();
     let dark_mode = ui.context_mut().settings().dark_mode;
@@ -99,12 +100,65 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
             }
         }
 
-        // brightness and warmth sliders
-        if let Some(v) = slider_row(&mut col, Glyph::Sun, "BRIGHTNESS", brightness, 24) {
-            col.context_mut().set_brightness(v);
+        // brightness
+        {
+            let mut section = col.child().layout(flex::column().gap(sz::XS).align(Align::Stretch));
+            {
+                let mut top = section
+                    .child()
+                    .layout(flex::row().align(Align::Center).justify(Justify::SpaceBetween));
+                {
+                    let mut left = top.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+                    left.child().insert(Icon::new(Glyph::Sun, sz::ICON_MD, color::FG));
+                    left.child().insert(
+                        Text::new("BRIGHTNESS")
+                            .style(text_bold(sz::TEXT_SM, color::FG))
+                            .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                    );
+                }
+                top.child().insert(
+                    Text::new(format_args!("{brightness:02} / 24"))
+                        .style(text(sz::TEXT_SM, color::MUTED))
+                        .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                );
+            }
+            let mut row = section.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+            if let Some(v) = slider(&mut row, brightness, 24) {
+                row.context_mut().set_brightness(v);
+            }
+            if let Some(enabled) = auto_brightness
+                && row.child().build(Button::new().label("AUTO").inverted(enabled))
+            {
+                row.context_mut().set_auto_brightness(!enabled);
+            }
         }
-        if let Some(v) = slider_row(&mut col, Glyph::Moon, "WARMTH", warmth, 24) {
-            col.context_mut().set_warmth(v);
+
+        // warmth
+        {
+            let mut section = col.child().layout(flex::column().gap(sz::XS).align(Align::Stretch));
+            {
+                let mut top = section
+                    .child()
+                    .layout(flex::row().align(Align::Center).justify(Justify::SpaceBetween));
+                {
+                    let mut left = top.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+                    left.child().insert(Icon::new(Glyph::Moon, sz::ICON_MD, color::FG));
+                    left.child().insert(
+                        Text::new("WARMTH")
+                            .style(text_bold(sz::TEXT_SM, color::FG))
+                            .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                    );
+                }
+                top.child().insert(
+                    Text::new(format_args!("{warmth:02} / 24"))
+                        .style(text(sz::TEXT_SM, color::MUTED))
+                        .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                );
+            }
+            let mut row = section.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+            if let Some(v) = slider(&mut row, warmth, 24) {
+                row.context_mut().set_warmth(v);
+            }
         }
 
         // bottom grab handle
@@ -151,39 +205,12 @@ fn action_tile<C: Context>(
     press.clicked
 }
 
-fn slider_row<C: Context>(
-    parent: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
-    glyph: Glyph,
-    label: &str,
+fn slider<C: Context>(
+    row: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
     value: u8,
     max: u8,
 ) -> Option<u8> {
     let mut updated = None;
-    let mut col = parent
-        .child()
-        .layout(flex::column().gap(sz::XS).align(Align::Stretch));
-
-    {
-        let mut top = col
-            .child()
-            .layout(flex::row().align(Align::Center).justify(Justify::SpaceBetween));
-        {
-            let mut left = top.child().layout(flex::row().gap(sz::SM).align(Align::Center));
-            left.child().insert(Icon::new(glyph, sz::ICON_MD, color::FG));
-            left.child().insert(
-                Text::new(label)
-                    .style(text_bold(sz::TEXT_SM, color::FG))
-                    .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-            );
-        }
-        top.child().insert(
-            Text::new(format_args!("{value:02} / {max:02}"))
-                .style(text(sz::TEXT_SM, color::MUTED))
-                .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-        );
-    }
-
-    let mut row = col.child().layout(flex::row().gap(sz::SM).align(Align::Center));
     if row.child().build(Button::new().label("-").kind(ButtonKind::Nudge)) {
         updated = Some(value.saturating_sub(1));
     }
@@ -207,6 +234,5 @@ fn slider_row<C: Context>(
     if row.child().build(Button::new().label("+").kind(ButtonKind::Nudge)) {
         updated = Some(value.saturating_add(1).min(max));
     }
-
     updated
 }

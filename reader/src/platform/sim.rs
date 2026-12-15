@@ -11,6 +11,7 @@ use crate::{
 struct SimContext {
     renderer: Renderer<VecBuffer<Gray8>, Scanline>,
     brightness: u8,
+    auto_brightness: bool,
     warmth: u8,
     settings: Settings,
     should_quit: bool,
@@ -32,6 +33,7 @@ impl SimContext {
         Ok(Self {
             renderer,
             brightness: 12,
+            auto_brightness: false,
             warmth: 6,
             settings,
             should_quit: false,
@@ -87,6 +89,15 @@ impl Context for SimContext {
     fn set_brightness(&mut self, value: u8) {
         self.brightness = value.min(24);
         eprintln!("sim: brightness = {}/24", self.brightness);
+    }
+
+    fn auto_brightness(&self) -> Option<bool> {
+        Some(self.auto_brightness)
+    }
+
+    fn set_auto_brightness(&mut self, enabled: bool) {
+        self.auto_brightness = enabled;
+        eprintln!("sim: auto_brightness = {}", self.auto_brightness);
     }
 
     fn warmth(&self) -> u8 {
