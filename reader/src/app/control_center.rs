@@ -11,7 +11,7 @@ use blit_widget::{
 use super::{
     icons::{Glyph, Icon},
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, ButtonKind, Scrub, SliderTrack, scrub_ratio},
+    widgets::{Button, ButtonKind, Scrub, SliderTrack, Swipe, scrub_ratio},
 };
 use crate::platform::Context;
 
@@ -22,9 +22,10 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
     let battery = ui.context_mut().battery();
     let dark_mode = ui.context_mut().settings().dark_mode;
 
-    // dimmed backdrop tap closes shade
+    // dimmed backdrop tap or swipe up closes shade
     ui.insert(Rectangle::new().background(color::SCRIM));
-    if ui.interact(interact::press()).clicked {
+    let swiped_up = ui.interact(Swipe).1 < 0;
+    if ui.interact(interact::press()).clicked || swiped_up {
         state.controls_open = false;
         if dark_mode {
             ui.context_mut().request_full_flash();

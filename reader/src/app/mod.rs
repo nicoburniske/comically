@@ -28,7 +28,7 @@ use self::{
     reader::Reader,
     splash::Splash,
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, PullDown},
+    widgets::{Button, Swipe},
 };
 use crate::{
     comic::{BrowseEntry, DecodeResult, DecodeWorker},
@@ -190,10 +190,9 @@ impl App {
             }
         }
 
-        let pull_down = root.interact(PullDown {
-            top_band: root.screen().height * 0.25,
-        });
-        if pull_down && !self.state.controls_open {
+        let (_, vswipe) = root.interact(Swipe);
+        let grid_open = self.reader.as_ref().is_some_and(|r| r.grid.is_some());
+        if vswipe > 0 && !self.state.controls_open && !grid_open && matches!(self.state.overlay, Overlay::None) {
             self.state.controls_open = true;
             if root.context_mut().settings().dark_mode {
                 root.context_mut().request_full_flash();

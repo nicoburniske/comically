@@ -18,8 +18,8 @@ use blit_widget::{
 
 use super::{
     icons::{Glyph, Icon},
-    theme::{border, color, sz, text, text_bold},
-    widgets::{Button, HorizontalSwipe, LongPress, PullUp, Scrub, SliderTrack, UniformGrid, scrub_ratio},
+    theme::{border, color, sz, text_bold},
+    widgets::{Button, LongPress, Scrub, SliderTrack, Swipe, UniformGrid, scrub_ratio},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, PageOpts, PageSource},
@@ -29,7 +29,7 @@ use crate::{
 
 const PAGE_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const GRID_COLS: usize = 3;
-const GRID_ROWS: usize = 3;
+const GRID_ROWS: usize = 2;
 const GRID_PAGES: usize = GRID_COLS * GRID_ROWS;
 
 pub struct Reader {
@@ -121,7 +121,7 @@ impl Reader {
     }
 
     pub fn build<C: Context>(&mut self, mut ui: Ui<'_, C>, state: &mut super::State, browse: &super::browse::Browse) -> bool {
-        let swipe = ui.interact(HorizontalSwipe);
+        let (swipe, vswipe) = ui.interact(Swipe);
         let screen = ui.screen();
         let (rtl, flash_interval, panel_zoom_ms, opts) = {
             let s = ui.context_mut().settings();
@@ -157,8 +157,8 @@ impl Reader {
             let end = (start + GRID_PAGES).min(self.total_pages);
 
             let (sw, sh) = self.worker.screen();
-            let tw = ((sw.saturating_sub(160)) / GRID_COLS as u32).clamp(120, 380);
-            let th = ((sh.saturating_sub(420)) / GRID_ROWS as u32).clamp(160, 480);
+            let tw = ((sw.saturating_sub(120)) / GRID_COLS as u32).clamp(120, 380);
+            let th = (((sh * 62 / 100).saturating_sub(320)) / GRID_ROWS as u32).clamp(140, 400);
             for idx in start..end {
                 if grid.thumbs.contains_key(&idx) {
                     continue;
@@ -180,146 +180,147 @@ impl Reader {
             let mut next_sheet = None;
             let mut picked_page = None;
 
-            let mut page = ui
-                .layout(flex::column().gap(sz::LG).align(Align::Stretch))
-                .pad(Sides::xy(56.0, 48.0));
-            page.insert(Rectangle::new().background(color::BG));
+            // keep current page visible behind dimmed scrim so peeking feels grounded
+            if let Some(cur) = self.current.as_ref() {
+                ui.insert(cur.clone());
+            }
+            ui.insert(Rectangle::new().background(color::SCRIM));
+            if ui.interact(interact::press()).clicked || vswipe > 0 {
+                close_grid = true;
+            }
 
-            // header
+            let mut backdrop = ui.layout(flex::column().align(Align::Stretch).justify(Justify::End));
             {
-                let mut hdr = page
+                let mut drawer = backdrop
                     .child()
-                    .layout(flex::column().gap(sz::MD).align(Align::Stretch));
-                {
-                    let mut row = hdr
-                        .child()
-                        .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
-                    if row.child().build(Button::new().label("BACK").icon(Glyph::Back)) {
-                        close_grid = true;
-                    }
-                    row.child().item(flex::item().grow()).insert(
-                        Text::new(&self.title)
-                            .style(text_bold(sz::TEXT_MD, color::FG))
-                            .options(
-                                TextOptions::new()
-                                    .overflow(TextOverflow::Ellipsis)
-                                    .horizontal_align(HorizontalAlign::Center)
-                                    .vertical_align(VerticalAlign::Center),
-                            ),
-                    );
-                    row.child().insert(
-                        Text::new(format_args!("{:03} / {:03}", self.page_index + 1, self.total_pages))
-                            .style(text(sz::TEXT_SM, color::MUTED))
-                            .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-                    );
-                }
-                hdr.child()
+                    .item(flex::item().height((screen.height * 0.62).round()));
+                // absorb taps inside drawer so they do not fall through to backdrop
+                drawer.interact(interact::press());
+                let mut outer = drawer.layout(flex::column().align(Align::Stretch));
+                outer.insert(Rectangle::new().background(color::BG));
+                outer
+                    .child()
                     .item(flex::item().height(sz::RULE_STRONG))
                     .insert(Rectangle::new().background(color::FG));
-            }
 
-            // 3x3 page grid
-            {
-                let mut tiles = page.child().item(flex::item().grow()).layout(UniformGrid {
-                    cols: GRID_COLS,
-                    rows: GRID_ROWS,
-                    gap: 28.0,
-                });
-                for idx in start..end {
-                    let is_current = idx == self.page_index;
-                    let thumb = grid.thumbs.get(&idx).and_then(Clone::clone);
-                    let mut cell = tiles.child_in(Scope::ROOT, idx);
-                    let cell_press = cell.interact(interact::press());
-                    let bw = if is_current { 6.0 } else { sz::BORDER };
-                    let mut frame = cell.layout(flex::column().align(Align::Stretch)).pad(bw);
-                    frame.insert(
-                        Rectangle::new()
-                            .background(if thumb.is_some() { color::BG } else { color::SURFACE })
-                            .border(Border::solid(bw, color::FG)),
-                    );
-                    if let Some(t) = thumb {
-                        frame.child().item(flex::item().grow()).insert(t);
-                    } else {
-                        frame.child().item(flex::item().grow()).insert(());
-                    }
-                    let (lbg, lfg) = if is_current ^ cell_press.active {
-                        (color::FG, color::BG)
-                    } else {
-                        (color::BG, color::FG)
-                    };
-                    if !is_current {
-                        frame
-                            .child()
-                            .item(flex::item().height(sz::RULE))
-                            .insert(Rectangle::new().background(color::RULE));
-                    }
-                    let mut label = frame
-                        .child()
-                        .item(flex::item().height(42.0))
-                        .layout(flex::row().align(Align::Center).justify(Justify::Center));
-                    label.insert(Rectangle::new().background(lbg));
-                    label.child().insert(
-                        Text::new(format_args!("{}", idx + 1))
-                            .style(text_bold(sz::TEXT_XS, lfg))
-                            .options(
-                                TextOptions::new()
-                                    .horizontal_align(HorizontalAlign::Center)
-                                    .vertical_align(VerticalAlign::Center),
-                            ),
-                    );
-                    if cell_press.clicked {
-                        picked_page = Some(idx);
-                    }
-                }
-            }
-
-            // footer with sheet scrubber and prev/next
-            {
-                let max_sheet = total_sheets.saturating_sub(1);
-                let mut fcol = page
+                let mut col = outer
                     .child()
-                    .layout(flex::column().gap(sz::SM).align(Align::Stretch));
-                fcol.child()
-                    .item(flex::item().height(sz::RULE))
-                    .insert(Rectangle::new().background(color::RULE));
+                    .item(flex::item().grow())
+                    .layout(flex::column().gap(sz::MD).align(Align::Stretch))
+                    .pad(Sides::xy(sz::XL, sz::MD));
 
-                if let Some(s) = scrub_bar(&mut fcol, max_sheet, sheet, &mut grid.scrub)
-                    && s != sheet
+                // top grab handle mirroring control center
                 {
-                    next_sheet = Some(s);
+                    let mut handle_row = col.child().layout(flex::row().justify(Justify::Center));
+                    handle_row
+                        .child()
+                        .item(flex::item().width(96.0).height(6.0))
+                        .insert(Rectangle::new().background(color::RULE));
                 }
 
-                let shown_start = grid.scrub.unwrap_or(sheet) * GRID_PAGES;
-                let shown_end = (shown_start + GRID_PAGES).min(self.total_pages);
-                let mut footer = fcol
-                    .child()
-                    .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
-                if footer.child().build(
-                    Button::new()
-                        .label("PREV")
-                        .icon(Glyph::ChevronLeft)
-                        .enabled(sheet > 0),
-                ) {
-                    next_sheet = Some(sheet - 1);
+                // 2x3 page grid
+                {
+                    let mut tiles = col.child().item(flex::item().grow()).layout(UniformGrid {
+                        cols: GRID_COLS,
+                        rows: GRID_ROWS,
+                        gap: 24.0,
+                    });
+                    for idx in start..end {
+                        let is_current = idx == self.page_index;
+                        let thumb = grid.thumbs.get(&idx).and_then(Clone::clone);
+                        let mut cell = tiles.child_in(Scope::ROOT, idx);
+                        let cell_press = cell.interact(interact::press());
+                        let bw = if is_current { 6.0 } else { sz::BORDER };
+                        let mut frame = cell.layout(flex::column().align(Align::Stretch)).pad(bw);
+                        frame.insert(
+                            Rectangle::new()
+                                .background(if thumb.is_some() { color::BG } else { color::SURFACE })
+                                .border(Border::solid(bw, color::FG)),
+                        );
+                        if let Some(t) = thumb {
+                            frame.child().item(flex::item().grow()).insert(t);
+                        } else {
+                            frame.child().item(flex::item().grow()).insert(());
+                        }
+                        let (lbg, lfg) = if is_current ^ cell_press.active {
+                            (color::FG, color::BG)
+                        } else {
+                            (color::BG, color::FG)
+                        };
+                        if !is_current {
+                            frame
+                                .child()
+                                .item(flex::item().height(sz::RULE))
+                                .insert(Rectangle::new().background(color::RULE));
+                        }
+                        let mut label = frame
+                            .child()
+                            .item(flex::item().height(42.0))
+                            .layout(flex::row().align(Align::Center).justify(Justify::Center));
+                        label.insert(Rectangle::new().background(lbg));
+                        label.child().insert(
+                            Text::new(format_args!("{}", idx + 1))
+                                .style(text_bold(sz::TEXT_XS, lfg))
+                                .options(
+                                    TextOptions::new()
+                                        .horizontal_align(HorizontalAlign::Center)
+                                        .vertical_align(VerticalAlign::Center),
+                                ),
+                        );
+                        if cell_press.clicked {
+                            picked_page = Some(idx);
+                        }
+                    }
                 }
-                footer.child().insert(
-                    Text::new(format_args!(
-                        "{:03}–{:03} / {:03}",
-                        shown_start + 1,
-                        shown_end,
-                        self.total_pages
-                    ))
-                    .style(text_bold(sz::TEXT_MD, color::FG))
-                    .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-                );
-                if footer.child().build(
-                    Button::new()
-                        .label("NEXT")
-                        .icon(Glyph::ChevronRight)
-                        .icon_after(true)
-                        .enabled(sheet + 1 < total_sheets),
-                ) {
-                    next_sheet = Some(sheet + 1);
+
+                // footer with sheet scrubber and prev/next
+                {
+                    let max_sheet = total_sheets.saturating_sub(1);
+                    let mut fcol = col
+                        .child()
+                        .layout(flex::column().gap(sz::SM).align(Align::Stretch));
+                    fcol.child()
+                        .item(flex::item().height(sz::RULE))
+                        .insert(Rectangle::new().background(color::RULE));
+
+                    if let Some(s) = scrub_bar(&mut fcol, max_sheet, sheet, &mut grid.scrub)
+                        && s != sheet
+                    {
+                        next_sheet = Some(s);
+                    }
+
+                    let shown_start = grid.scrub.unwrap_or(sheet) * GRID_PAGES;
+                    let shown_end = (shown_start + GRID_PAGES).min(self.total_pages);
+                    let mut footer = fcol
+                        .child()
+                        .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
+                    if footer.child().build(
+                        Button::new()
+                            .label("PREV")
+                            .icon(Glyph::ChevronLeft)
+                            .enabled(sheet > 0),
+                    ) {
+                        next_sheet = Some(sheet - 1);
+                    }
+                    footer.child().insert(
+                        Text::new(format_args!(
+                            "{:03}–{:03} / {:03}",
+                            shown_start + 1,
+                            shown_end,
+                            self.total_pages
+                        ))
+                        .style(text_bold(sz::TEXT_MD, color::FG))
+                        .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                    );
+                    if footer.child().build(
+                        Button::new()
+                            .label("NEXT")
+                            .icon(Glyph::ChevronRight)
+                            .icon_after(true)
+                            .enabled(sheet + 1 < total_sheets),
+                    ) {
+                        next_sheet = Some(sheet + 1);
+                    }
                 }
             }
 
@@ -335,20 +336,20 @@ impl Reader {
                 self.grid = None;
                 self.worker.clear_queue();
                 if let Some(idx) = picked_page
-                    && self.go_to_page(idx, page.context_mut().settings())
+                    && self.go_to_page(idx, backdrop.context_mut().settings())
                 {
                     self.turns_since_flash = 0;
                 } else {
                     self.prefetch_neighbors();
                 }
-                page.context_mut().request_full_flash();
+                backdrop.context_mut().request_full_flash();
             } else if let Some(next) = next_sheet {
                 self.worker.clear_queue();
                 if let Some(grid) = &mut self.grid {
                     grid.thumbs.retain(|_, v| v.is_some());
                     grid.sheet = next;
                 }
-                page.context_mut().request_full_flash();
+                backdrop.context_mut().request_full_flash();
             }
             return true;
         }
@@ -360,9 +361,6 @@ impl Reader {
         let mut close_book = false;
         let mut force_flash = false;
 
-        let pull_up = ui.interact(PullUp {
-            bottom_band: screen.height * 0.75,
-        });
         let long_press = ui.interact(LongPress {
             duration: panel_zoom_ms.map(|ms| Duration::from_millis(u64::from(ms))),
         });
@@ -373,7 +371,7 @@ impl Reader {
             .flatten();
 
         let mut zoom_toggled = false;
-        if pull_up && self.zoomed.is_none() {
+        if vswipe < 0 && self.zoomed.is_none() {
             open_grid = true;
         } else if let Some(pos) = long_press
             && !self.hud_open
@@ -568,7 +566,9 @@ impl Reader {
                 scrub: None,
                 thumbs: HashMap::new(),
             });
-            ui.context_mut().request_full_flash();
+            if ui.context_mut().settings().dark_mode {
+                ui.context_mut().request_full_flash();
+            }
             return true;
         }
         if force_flash {

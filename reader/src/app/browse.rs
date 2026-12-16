@@ -21,7 +21,7 @@ use blit_widget::{
 use super::{
     icons::{CornerBadge, Glyph, Icon},
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, ButtonKind, HorizontalSwipe, LongPress, UniformGrid},
+    widgets::{Button, ButtonKind, LongPress, Swipe, UniformGrid},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, scan_dir},
@@ -62,7 +62,7 @@ impl<C: Context> Widget<C> for &mut Browse {
     type Response = Option<BrowseEntry>;
 
     fn build(self, mut ui: Ui<'_, C>) -> Option<BrowseEntry> {
-        let swipe = ui.interact(HorizontalSwipe);
+        let (swipe, _) = ui.interact(Swipe);
         enum Event {
             None,
             Select(usize),

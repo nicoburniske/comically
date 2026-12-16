@@ -244,48 +244,26 @@ pub fn scrub_ratio(x: f32, area: LogicalRect) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-pub struct PullDown {
-    pub top_band: f32,
-}
+pub struct Swipe;
 
-impl<C: Context> Interact<C> for PullDown {
+impl<C: Context> Interact<C> for Swipe {
     type State = ();
-    type Response = bool;
+    type Response = (i8, i8);
 
-    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> bool {
+    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> (i8, i8) {
         for contact in cx.contacts() {
             if contact.phase == Phase::Ended && contact.free {
                 let dx = contact.position.x - contact.origin.x;
                 let dy = contact.position.y - contact.origin.y;
-                if contact.origin.y <= self.top_band && dy >= 90.0 && dy > dx.abs() * 1.2 {
-                    return true;
+                if dx.abs() >= 90.0 && dx.abs() > dy.abs() * 1.2 {
+                    return (if dx > 0.0 { 1 } else { -1 }, 0);
+                }
+                if dy.abs() >= 90.0 && dy.abs() > dx.abs() * 1.2 {
+                    return (0, if dy > 0.0 { 1 } else { -1 });
                 }
             }
         }
-        false
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct PullUp {
-    pub bottom_band: f32,
-}
-
-impl<C: Context> Interact<C> for PullUp {
-    type State = ();
-    type Response = bool;
-
-    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> bool {
-        for contact in cx.contacts() {
-            if contact.phase == Phase::Ended && contact.free {
-                let dx = contact.position.x - contact.origin.x;
-                let dy = contact.origin.y - contact.position.y;
-                if contact.origin.y >= self.bottom_band && dy >= 90.0 && dy > dx.abs() * 1.2 {
-                    return true;
-                }
-            }
-        }
-        false
+        (0, 0)
     }
 }
 
@@ -317,27 +295,6 @@ impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
             cx.set_extent(child, cell);
             cx.set_offset(child, track as f32 * (cell + self.gap));
         }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct HorizontalSwipe;
-
-impl<C: Context> Interact<C> for HorizontalSwipe {
-    type State = ();
-    type Response = i8;
-
-    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> i8 {
-        for contact in cx.contacts() {
-            if contact.phase == Phase::Ended && contact.free {
-                let dx = contact.position.x - contact.origin.x;
-                let dy = contact.position.y - contact.origin.y;
-                if dx.abs() >= 90.0 && dx.abs() > dy.abs() * 1.2 {
-                    return if dx > 0.0 { 1 } else { -1 };
-                }
-            }
-        }
-        0
     }
 }
 
