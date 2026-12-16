@@ -137,7 +137,6 @@ mod window {
         FrameInfo, LogicalSize, Point, Tree, Ui,
         input::{Input, TouchPhase},
     };
-    use blit_executor::LocalExecutor;
     use softbuffer::{Context as SbContext, Surface};
     use winit::{
         application::ApplicationHandler,
@@ -155,7 +154,6 @@ mod window {
         panel_w: u32,
         panel_h: u32,
         app: App,
-        executor: LocalExecutor<App>,
         tree: Tree<SimContext>,
         cx: SimContext,
         window: Option<Arc<Window>>,
@@ -254,7 +252,7 @@ mod window {
 
     impl ApplicationHandler<()> for SimApp {
         fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-            if self.executor.run_ready(&mut self.app) {
+            if self.app.drain_decoded() {
                 self.step_and_present(Input::None);
             }
         }
@@ -407,18 +405,15 @@ mod window {
         let event_loop = EventLoop::<()>::with_user_event().build().map_err(|e| e.to_string())?;
         event_loop.set_control_flow(ControlFlow::Wait);
         let proxy = event_loop.create_proxy();
-        let executor = LocalExecutor::new(move || {
+        let mut app = App::new(initial_dir, (cli.width, cli.height), move || {
             let _ = proxy.send_event(());
         });
-
-        let mut app = App::new(initial_dir, (cli.width, cli.height), executor.root());
         app.resume_if_needed(&cx.settings);
 
         let mut sim = SimApp {
             panel_w: cli.width,
             panel_h: cli.height,
             app,
-            executor,
             tree: Tree::default(),
             cx,
             window: None,

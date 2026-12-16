@@ -1,10 +1,9 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 use blit::{Id, Scope, Sides, Ui, Widget, state};
-use blit_executor::TaskScope;
 use blit_gui::{
     rectangle::Rectangle,
     style::Border,
@@ -35,25 +34,23 @@ const GRID_COLS: usize = 3;
 const GRID_ROWS: usize = 3;
 
 pub struct Browse {
-    dir: PathBuf,
-    entries: Vec<BrowseEntry>,
-    thumbs: HashMap<PathBuf, Option<GrayPage>>,
-    worker: &'static DecodeWorker,
-    scope: TaskScope<Browse>,
-    page: usize,
-    menu_item: Option<(usize, bool)>,
-    status: Option<String>,
+    pub dir: PathBuf,
+    pub entries: Vec<BrowseEntry>,
+    pub thumbs: HashMap<PathBuf, Option<GrayPage>>,
+    pub worker: &'static DecodeWorker,
+    pub page: usize,
+    pub menu_item: Option<(usize, bool)>,
+    pub status: Option<String>,
 }
 
 impl Browse {
-    pub fn new(dir: PathBuf, worker: &'static DecodeWorker, scope: TaskScope<Browse>) -> Self {
+    pub fn new(dir: PathBuf, worker: &'static DecodeWorker) -> Self {
         let entries = scan_dir(&dir);
         Self {
             dir,
             entries,
             thumbs: HashMap::new(),
             worker,
-            scope,
             page: 0,
             menu_item: None,
             status: None,
@@ -88,15 +85,15 @@ impl<C: Context> Widget<C> for &mut Browse {
         let end = (start + ITEMS_PER_PAGE).min(total_items);
 
         if view == LibraryView::Grid {
-            let (tw, th) = thumb_size(screen.width as u32, screen.height as u32);
+            let tw = (((screen.width as u32).saturating_sub(160)) / GRID_COLS as u32).clamp(120, 380);
+            let th = (((screen.height as u32).saturating_sub(360)) / GRID_ROWS as u32).clamp(160, 480);
             for entry in &self.entries[start..end] {
                 if entry.kind == EntryKind::Folder || self.thumbs.contains_key(&entry.path) {
                     continue;
                 }
-                let path = entry.path.clone();
-                self.thumbs.insert(path.clone(), None);
-                let fut = self.worker.submit(
-                    DecodeJob::Thumb {
+                self.thumbs.insert(entry.path.clone(), None);
+                self.worker.submit(
+                    DecodeJob::CoverThumb {
                         entry: entry.clone(),
                         w: tw,
                         h: th,
@@ -104,10 +101,6 @@ impl<C: Context> Widget<C> for &mut Browse {
                     },
                     false,
                 );
-                self.scope.spawn(async move |cx| {
-                    let page = fut.await;
-                    cx.borrow().thumbs.insert(path, page);
-                });
             }
         }
 
@@ -352,7 +345,7 @@ impl<C: Context> Widget<C> for &mut Browse {
                 None
             }
             Event::Page(next) => {
-                self.scope.clear();
+                self.worker.clear_queue();
                 self.thumbs.retain(|_, v| v.is_some());
                 self.page = next;
                 page.context_mut().request_full_flash();
@@ -378,45 +371,10 @@ impl<C: Context> Widget<C> for &mut Browse {
 }
 
 impl Browse {
-    pub fn entries(&self) -> &[BrowseEntry] {
-        &self.entries
-    }
-
-    pub fn next_comic_after(&self, path: &Path) -> Option<BrowseEntry> {
-        let pos = self.entries.iter().position(|e| e.path == path)?;
-        self.entries[pos + 1..]
-            .iter()
-            .find(|e| e.kind != EntryKind::Folder)
-            .cloned()
-    }
-
-    pub fn prev_comic_before(&self, path: &Path) -> Option<BrowseEntry> {
-        let pos = self.entries.iter().position(|e| e.path == path)?;
-        self.entries[..pos]
-            .iter()
-            .rev()
-            .find(|e| e.kind != EntryKind::Folder)
-            .cloned()
-    }
-
-    pub fn set_status(&mut self, msg: String) {
-        self.status = Some(msg);
-    }
-
-    pub fn pause(&mut self) {
-        self.scope.clear();
-        self.thumbs.retain(|_, v| v.is_some());
-    }
-
-    pub fn clear_thumbs(&mut self) {
-        self.scope.clear();
-        self.thumbs.clear();
-    }
-
     fn set_dir(&mut self, dir: PathBuf) {
         self.dir = dir;
         self.entries = scan_dir(&self.dir);
-        self.scope.clear();
+        self.worker.clear_queue();
         self.thumbs.retain(|_, v| v.is_some());
         self.page = 0;
         self.menu_item = None;
@@ -685,10 +643,4 @@ fn grid_tile<C: Context>(
         }
     }
     (press.clicked, held)
-}
-
-fn thumb_size(screen_w: u32, screen_h: u32) -> (u32, u32) {
-    let w = ((screen_w.saturating_sub(160)) / GRID_COLS as u32).clamp(120, 380);
-    let h = ((screen_h.saturating_sub(360)) / GRID_ROWS as u32).clamp(160, 480);
-    (w, h)
 }

@@ -1,11 +1,10 @@
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Duration,
 };
 
 use blit::{Scope, Sides, Ui};
-use blit_executor::TaskScope;
 use blit_gui::{
     rectangle::Rectangle,
     style::Border,
@@ -23,7 +22,7 @@ use super::{
     widgets::{Button, HorizontalSwipe, LongPress, PullUp, Scrub, SliderTrack, UniformGrid, scrub_ratio},
 };
 use crate::{
-    comic::{BrowseEntry, DecodeJob, DecodeWorker, PageOpts, PageSource},
+    comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, PageOpts, PageSource},
     pixel::GrayPage,
     platform::{BookProgress, Context, Settings},
 };
@@ -34,30 +33,24 @@ const GRID_ROWS: usize = 3;
 const GRID_PAGES: usize = GRID_COLS * GRID_ROWS;
 
 pub struct Reader {
-    path: PathBuf,
-    title: String,
-    source: PageSource,
-    total_pages: usize,
-    pages: DeferredCache<usize, GrayPage, PageWeight>,
-    page_index: usize,
-    scrub_preview: Option<usize>,
-    grid: Option<PageGrid>,
-    opts: PageOpts,
-    current: Option<GrayPage>,
-    zoomed: Option<GrayPage>,
-    hud_open: bool,
-    turns_since_flash: u32,
-    worker: &'static DecodeWorker,
-    scope: TaskScope<Reader>,
+    pub path: PathBuf,
+    pub title: String,
+    pub source: PageSource,
+    pub total_pages: usize,
+    pub pages: DeferredCache<usize, GrayPage, PageWeight>,
+    pub page_index: usize,
+    pub scrub_preview: Option<usize>,
+    pub grid: Option<PageGrid>,
+    pub opts: PageOpts,
+    pub current: Option<GrayPage>,
+    pub zoomed: Option<GrayPage>,
+    pub hud_open: bool,
+    pub turns_since_flash: u32,
+    pub worker: &'static DecodeWorker,
 }
 
 impl Reader {
-    pub fn open(
-        entry: &BrowseEntry,
-        start_page: usize,
-        worker: &'static DecodeWorker,
-        scope: TaskScope<Reader>,
-    ) -> Result<Self, String> {
+    pub fn open(entry: &BrowseEntry, start_page: usize, worker: &'static DecodeWorker) -> Result<Self, String> {
         let source = PageSource::open(entry).map_err(|e| format!("failed to open {}: {e}", entry.title))?;
         let total_pages = source.len();
         let page_index = start_page.min(total_pages.saturating_sub(1));
@@ -76,12 +69,7 @@ impl Reader {
             hud_open: false,
             turns_since_flash: 0,
             worker,
-            scope,
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn progress(&self) -> BookProgress {
@@ -91,15 +79,8 @@ impl Reader {
         }
     }
 
-    pub fn cover(&mut self) -> Option<GrayPage> {
-        if let Some((p, _)) = self.pages.try_get_or_insert(0, |_| None) {
-            return Some(p.clone());
-        }
-        self.worker.decode_page_sync(&self.source, 0, self.opts, None).ok()
-    }
-
     fn prefetch_neighbors(&mut self) {
-        self.scope.clear();
+        self.worker.clear_queue();
         for delta in [1isize, 2, -1] {
             let Some(idx) = self.page_index.checked_add_signed(delta) else {
                 continue;
@@ -107,22 +88,15 @@ impl Reader {
             if idx >= self.total_pages || self.pages.try_get_or_insert(idx, |_| None).is_some() {
                 continue;
             }
-            let fut = self.worker.submit(
+            self.worker.submit(
                 DecodeJob::Page {
+                    path: self.path.clone(),
                     source: self.source.clone(),
                     index: idx,
-                    size: None,
                     opts: self.opts,
                 },
                 true,
             );
-            self.scope.spawn(async move |cx| {
-                if let Some(page) = fut.await {
-                    let mut this = cx.borrow();
-                    this.pages.get_or_insert(idx, |k| (k, page));
-                    this.pages.trim_to_weight();
-                }
-            });
         }
     }
 
@@ -166,7 +140,7 @@ impl Reader {
         };
         if self.current.is_none() || self.opts != opts {
             self.opts = opts;
-            self.scope.clear();
+            self.worker.clear_queue();
             self.pages = DeferredCache::new(PageWeight, PAGE_CACHE_BYTES);
             self.zoomed = None;
             if let Ok(page) = self.worker.decode_page_sync(&self.source, self.page_index, opts, None) {
@@ -190,21 +164,16 @@ impl Reader {
                     continue;
                 }
                 grid.thumbs.insert(idx, None);
-                let fut = self.worker.submit(
-                    DecodeJob::Page {
+                self.worker.submit(
+                    DecodeJob::GridThumb {
+                        path: self.path.clone(),
                         source: self.source.clone(),
                         index: idx,
-                        size: Some((tw, th)),
-                        opts: PageOpts::default(),
+                        w: tw,
+                        h: th,
                     },
                     false,
                 );
-                self.scope.spawn(async move |cx| {
-                    let page = fut.await;
-                    if let Some(g) = &mut cx.borrow().grid {
-                        g.thumbs.insert(idx, page);
-                    }
-                });
             }
 
             let mut close_grid = false;
@@ -364,7 +333,7 @@ impl Reader {
 
             if picked_page.is_some() || close_grid {
                 self.grid = None;
-                self.scope.clear();
+                self.worker.clear_queue();
                 if let Some(idx) = picked_page
                     && self.go_to_page(idx, page.context_mut().settings())
                 {
@@ -374,7 +343,7 @@ impl Reader {
                 }
                 page.context_mut().request_full_flash();
             } else if let Some(next) = next_sheet {
-                self.scope.clear();
+                self.worker.clear_queue();
                 if let Some(grid) = &mut self.grid {
                     grid.thumbs.retain(|_, v| v.is_some());
                     grid.sheet = next;
@@ -593,7 +562,7 @@ impl Reader {
         if open_grid {
             self.hud_open = false;
             self.scrub_preview = None;
-            self.scope.clear();
+            self.worker.clear_queue();
             self.grid = Some(PageGrid {
                 sheet: self.page_index / GRID_PAGES,
                 scrub: None,
@@ -614,13 +583,24 @@ impl Reader {
         }
 
         if step > 0 && self.page_index + 1 >= self.total_pages {
-            if let Some(entry) = browse.next_comic_after(&self.path) {
+            if let Some(pos) = browse.entries.iter().position(|e| e.path == self.path)
+                && let Some(entry) = browse.entries[pos + 1..]
+                    .iter()
+                    .find(|e| e.kind != EntryKind::Folder)
+                    .cloned()
+            {
                 state.overlay = super::Overlay::JumpToBook { entry, start_page: 0 };
             }
             return true;
         }
         if step < 0 && self.page_index == 0 {
-            if let Some(entry) = browse.prev_comic_before(&self.path) {
+            if let Some(pos) = browse.entries.iter().position(|e| e.path == self.path)
+                && let Some(entry) = browse.entries[..pos]
+                    .iter()
+                    .rev()
+                    .find(|e| e.kind != EntryKind::Folder)
+                    .cloned()
+            {
                 state.overlay = super::Overlay::JumpToBook {
                     entry,
                     start_page: usize::MAX,
@@ -649,13 +629,13 @@ impl Reader {
     }
 }
 
-struct PageGrid {
-    sheet: usize,
-    scrub: Option<usize>,
-    thumbs: HashMap<usize, Option<GrayPage>>,
+pub struct PageGrid {
+    pub sheet: usize,
+    pub scrub: Option<usize>,
+    pub thumbs: HashMap<usize, Option<GrayPage>>,
 }
 
-struct PageWeight;
+pub struct PageWeight;
 
 impl Scale<usize, GrayPage> for PageWeight {
     fn weight(&self, _: &usize, page: &GrayPage) -> usize {

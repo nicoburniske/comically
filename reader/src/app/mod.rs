@@ -10,7 +10,6 @@ mod widgets;
 use std::path::PathBuf;
 
 use blit::{Id, Ui};
-use blit_executor::TaskScope;
 use blit_gui::{
     rectangle::Rectangle,
     text::{Text, TextOptions, TextOverflow},
@@ -32,17 +31,17 @@ use self::{
     widgets::{Button, PullDown},
 };
 use crate::{
-    comic::{BrowseEntry, DecodeWorker},
+    comic::{BrowseEntry, DecodeResult, DecodeWorker},
     pixel::GrayPage,
     platform::{Context, Settings},
 };
 
 pub struct App {
     state: State,
-    root_scope: TaskScope<App>,
     browse: Browse,
     reader: Option<Reader>,
     splash: Option<Splash>,
+    decoded: Vec<DecodeResult>,
 }
 
 pub struct State {
@@ -63,10 +62,9 @@ pub enum Overlay {
 }
 
 impl App {
-    pub fn new(initial_dir: PathBuf, screen: (u32, u32), root_scope: TaskScope<App>) -> Self {
-        let worker = DecodeWorker::spawn(screen);
-        let browse_scope = root_scope.map(|app: &mut App| Some(&mut app.browse));
-        let browse = Browse::new(initial_dir, worker, browse_scope);
+    pub fn new(initial_dir: PathBuf, screen: (u32, u32), wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let worker = DecodeWorker::spawn(screen, wake);
+        let browse = Browse::new(initial_dir, worker);
 
         Self {
             state: State {
@@ -75,11 +73,43 @@ impl App {
                 controls_open: false,
                 cache_stats: None,
             },
-            root_scope,
             browse,
             reader: None,
             splash: Some(Splash::new()),
+            decoded: Vec::new(),
         }
+    }
+
+    pub fn drain_decoded(&mut self) -> bool {
+        self.state.worker.drain(&mut self.decoded);
+        if self.decoded.is_empty() {
+            return false;
+        }
+        for res in self.decoded.drain(..) {
+            match res {
+                DecodeResult::Page { path, index, page } => {
+                    if let Some(reader) = &mut self.reader
+                        && reader.path == path
+                        && let Some(page) = page
+                    {
+                        reader.pages.get_or_insert(index, |k| (k, page));
+                        reader.pages.trim_to_weight();
+                    }
+                }
+                DecodeResult::GridThumb { path, index, page } => {
+                    if let Some(reader) = &mut self.reader
+                        && reader.path == path
+                        && let Some(grid) = &mut reader.grid
+                    {
+                        grid.thumbs.insert(index, page);
+                    }
+                }
+                DecodeResult::CoverThumb { path, page } => {
+                    self.browse.thumbs.insert(path, page);
+                }
+            }
+        }
+        true
     }
 
     pub fn resume_if_needed(&mut self, settings: &Settings) {
@@ -89,13 +119,7 @@ impl App {
         let Some(last) = &settings.last_book else {
             return;
         };
-        let Some(entry) = self
-            .browse
-            .entries()
-            .iter()
-            .find(|e| &e.path == last)
-            .cloned()
-        else {
+        let Some(entry) = self.browse.entries.iter().find(|e| &e.path == last).cloned() else {
             return;
         };
         let start_page = settings.progress.get(&entry.path).map_or(0, |p| p.page);
@@ -104,7 +128,10 @@ impl App {
 
     pub fn sleep_cover<C: Context>(&mut self, cx: &mut C) -> Option<GrayPage> {
         if let Some(reader) = &mut self.reader {
-            return reader.cover();
+            if let Some((p, _)) = reader.pages.try_get_or_insert(0, |_| None) {
+                return Some(p.clone());
+            }
+            return self.state.worker.decode_page_sync(&reader.source, 0, reader.opts, None).ok();
         }
         let path = cx.settings().last_book.clone()?;
         let kind = if path.is_dir() {
@@ -130,17 +157,17 @@ impl App {
         entry: &BrowseEntry,
         start_page: usize,
     ) -> Option<crate::platform::BookProgress> {
-        let reader_scope = self.root_scope.map(|app: &mut App| app.reader.as_mut());
-        match Reader::open(entry, start_page, self.state.worker, reader_scope) {
+        match Reader::open(entry, start_page, self.state.worker) {
             Ok(reader) => {
                 // cancel pending thumbnail decodes while reading but keep browse page and cached thumbs
-                self.browse.pause();
+                self.state.worker.clear_queue();
+                self.browse.thumbs.retain(|_, v| v.is_some());
                 let prog = reader.progress();
                 self.reader = Some(reader);
                 Some(prog)
             }
             Err(err) => {
-                self.browse.set_status(err);
+                self.browse.status = Some(err);
                 None
             }
         }
@@ -181,8 +208,7 @@ impl App {
             if !keep {
                 if let Some(reader) = self.reader.take() {
                     let s = root.context_mut().settings();
-                    s.progress
-                        .insert(reader.path().to_path_buf(), reader.progress());
+                    s.progress.insert(reader.path.clone(), reader.progress());
                     s.in_reader = false;
                 }
                 root.context_mut().request_full_flash();

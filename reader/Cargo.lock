@@ -112,14 +112,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "blit-executor"
-version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
-dependencies = [
- "blit-util",
-]
-
-[[package]]
 name = "blit-gui"
 version = "0.1.0"
 source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
@@ -250,7 +242,6 @@ name = "comically-reader"
 version = "0.1.0"
 dependencies = [
  "blit-cpu",
- "blit-executor",
  "blit-gui",
  "blit-ui",
  "blit-util",

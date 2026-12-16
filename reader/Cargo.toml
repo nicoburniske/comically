@@ -13,7 +13,6 @@ publish = false
 [dependencies]
 blit-ui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-cpu = { git = "https://github.com/nicoburniske/blit", branch = "master", features = ["std"] }
-blit-executor = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-gui = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-util = { git = "https://github.com/nicoburniske/blit", branch = "master" }
 blit-widget = { git = "https://github.com/nicoburniske/blit", branch = "master" }

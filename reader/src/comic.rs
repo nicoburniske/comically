@@ -2,16 +2,13 @@ use std::{
     cmp::Ordering,
     collections::VecDeque,
     fs::{self, File},
-    future::Future,
     hash::{DefaultHasher, Hash, Hasher},
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    pin::Pin,
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering as AtomicOrdering},
     },
-    task::{Context, Poll, Waker},
     thread,
 };
 
@@ -59,12 +56,19 @@ impl Default for PageOpts {
 
 pub enum DecodeJob {
     Page {
+        path: PathBuf,
         source: PageSource,
         index: usize,
-        size: Option<(u32, u32)>,
         opts: PageOpts,
     },
-    Thumb {
+    GridThumb {
+        path: PathBuf,
+        source: PageSource,
+        index: usize,
+        w: u32,
+        h: u32,
+    },
+    CoverThumb {
         entry: BrowseEntry,
         w: u32,
         h: u32,
@@ -72,73 +76,88 @@ pub enum DecodeJob {
     },
 }
 
-struct Shared {
-    next_id: u64,
-    queue: VecDeque<(u64, DecodeJob)>,
-    done: Vec<(u64, Option<GrayPage>)>,
-    wakers: Vec<(u64, Waker)>,
+pub enum DecodeResult {
+    Page {
+        path: PathBuf,
+        index: usize,
+        page: Option<GrayPage>,
+    },
+    GridThumb {
+        path: PathBuf,
+        index: usize,
+        page: Option<GrayPage>,
+    },
+    CoverThumb {
+        path: PathBuf,
+        page: Option<GrayPage>,
+    },
 }
 
-/// background decode thread pool with priority queue and cancel on drop futures
+/// background decode thread pool that wakes the ui loop as jobs finish
 pub struct DecodeWorker {
     screen: (u32, u32),
-    shared: Mutex<Shared>,
+    queue: Mutex<VecDeque<DecodeJob>>,
+    done: Mutex<Vec<DecodeResult>>,
     condvar: Condvar,
+    wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl DecodeWorker {
-    pub fn spawn(screen: (u32, u32)) -> &'static Self {
+    pub fn spawn(screen: (u32, u32), wake: impl Fn() + Send + Sync + 'static) -> &'static Self {
         let worker: &'static Self = Box::leak(Box::new(Self {
             screen,
-            shared: Mutex::new(Shared {
-                next_id: 1,
-                queue: VecDeque::new(),
-                done: Vec::new(),
-                wakers: Vec::new(),
-            }),
+            queue: Mutex::new(VecDeque::new()),
+            done: Mutex::new(Vec::new()),
             condvar: Condvar::new(),
+            wake: Box::new(wake),
         }));
         let threads = thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4));
         for _ in 0..threads {
             thread::spawn(move || {
                 let mut scratch = DecodeScratch::default();
                 loop {
-                    let (id, job) = {
-                        let mut guard = worker.shared.lock().unwrap();
-                        while guard.queue.is_empty() {
-                            guard = worker.condvar.wait(guard).unwrap();
+                    let job = {
+                        let mut queue = worker.queue.lock().unwrap();
+                        while queue.is_empty() {
+                            queue = worker.condvar.wait(queue).unwrap();
                         }
-                        guard.queue.pop_front().unwrap()
+                        queue.pop_front().unwrap()
                     };
                     let result = match job {
                         DecodeJob::Page {
+                            path,
                             source,
                             index,
-                            size,
                             opts,
-                        } => {
-                            let (w, h) = size.unwrap_or(worker.screen);
-                            decode_page(&source, index, w, h, opts, None, &mut scratch).ok()
-                        }
-                        DecodeJob::Thumb {
+                        } => DecodeResult::Page {
+                            path,
+                            index,
+                            page: decode_page(&source, index, worker.screen.0, worker.screen.1, opts, None, &mut scratch)
+                                .ok(),
+                        },
+                        DecodeJob::GridThumb {
+                            path,
+                            source,
+                            index,
+                            w,
+                            h,
+                        } => DecodeResult::GridThumb {
+                            path,
+                            index,
+                            page: decode_page(&source, index, w, h, PageOpts::default(), None, &mut scratch).ok(),
+                        },
+                        DecodeJob::CoverThumb {
                             entry,
                             w,
                             h,
                             cache_dir,
-                        } => load_or_decode_thumb(&entry, w, h, cache_dir.as_deref(), &mut scratch),
+                        } => {
+                            let page = load_or_decode_thumb(&entry, w, h, cache_dir.as_deref(), &mut scratch);
+                            DecodeResult::CoverThumb { path: entry.path, page }
+                        }
                     };
-                    let waker = {
-                        let mut guard = worker.shared.lock().unwrap();
-                        guard.done.push((id, result));
-                        guard
-                            .wakers
-                            .iter()
-                            .position(|(k, _)| *k == id)
-                            .map(|i| guard.wakers.swap_remove(i).1)
-                    };
-                    if let Some(waker) = waker {
-                        waker.wake();
-                    }
+                    worker.done.lock().unwrap().push(result);
+                    (worker.wake)();
                 }
             });
         }
@@ -160,48 +179,22 @@ impl DecodeWorker {
         decode_page(source, index, self.screen.0, self.screen.1, opts, panel_point, &mut scratch)
     }
 
-    pub fn submit(&'static self, job: DecodeJob, urgent: bool) -> DecodeFuture {
-        let mut guard = self.shared.lock().unwrap();
-        let id = guard.next_id;
-        guard.next_id += 1;
+    pub fn submit(&self, job: DecodeJob, urgent: bool) {
+        let mut queue = self.queue.lock().unwrap();
         if urgent {
-            guard.queue.push_front((id, job));
+            queue.push_front(job);
         } else {
-            guard.queue.push_back((id, job));
+            queue.push_back(job);
         }
         self.condvar.notify_one();
-        DecodeFuture { id, worker: self }
     }
-}
 
-pub struct DecodeFuture {
-    id: u64,
-    worker: &'static DecodeWorker,
-}
-
-impl Future for DecodeFuture {
-    type Output = Option<GrayPage>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut guard = self.worker.shared.lock().unwrap();
-        if let Some(pos) = guard.done.iter().position(|(k, _)| *k == self.id) {
-            return Poll::Ready(guard.done.swap_remove(pos).1);
-        }
-        if let Some((_, w)) = guard.wakers.iter_mut().find(|(k, _)| *k == self.id) {
-            w.clone_from(cx.waker());
-        } else {
-            guard.wakers.push((self.id, cx.waker().clone()));
-        }
-        Poll::Pending
+    pub fn clear_queue(&self) {
+        self.queue.lock().unwrap().clear();
     }
-}
 
-impl Drop for DecodeFuture {
-    fn drop(&mut self) {
-        let mut guard = self.worker.shared.lock().unwrap();
-        guard.queue.retain(|(k, _)| *k != self.id);
-        guard.wakers.retain(|(k, _)| *k != self.id);
-        guard.done.retain(|(k, _)| *k != self.id);
+    pub fn drain(&self, out: &mut Vec<DecodeResult>) {
+        out.append(&mut self.done.lock().unwrap());
     }
 }
 

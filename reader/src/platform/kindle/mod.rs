@@ -11,7 +11,6 @@ use std::{
 
 use blit::{FrameInfo, LogicalRect, LogicalSize, Paint, Tree, Ui, input::Input};
 use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
-use blit_executor::LocalExecutor;
 
 use self::{
     fb::{KindleFb, Waveform},
@@ -281,7 +280,6 @@ pub fn run(cli: Cli) -> Result<(), String> {
     if wake_fd < 0 {
         return Err(format!("eventfd failed: {}", std::io::Error::last_os_error()));
     }
-    let executor = LocalExecutor::new(move || wake_eventfd(wake_fd));
     let (power_tx, power_rx) = mpsc::channel();
     std::thread::spawn(move || {
         loop {
@@ -307,7 +305,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
             }
         }
     });
-    let mut app = App::new(initial_dir, (info.width, info.height), executor.root());
+    let mut app = App::new(initial_dir, (info.width, info.height), move || wake_eventfd(wake_fd));
     app.resume_if_needed(&cx.settings);
     let screen = LogicalSize::new(info.width as f32, info.height as f32);
 
@@ -365,7 +363,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         }
 
         if !sleeping {
-            executor.run_ready(&mut app);
+            app.drain_decoded();
             let mut prev_dark = cx.settings.dark_mode;
             cx.renderer.reset_frame();
             tree.build(
