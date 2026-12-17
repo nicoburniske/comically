@@ -104,8 +104,12 @@ impl App {
                         grid.thumbs.insert(index, page);
                     }
                 }
-                DecodeResult::CoverThumb { path, page } => {
-                    self.browse.thumbs.insert(path, page);
+                DecodeResult::CoverThumb { path, small, page } => {
+                    if small {
+                        self.browse.row_thumbs.insert(path, page);
+                    } else {
+                        self.browse.thumbs.insert(path, page);
+                    }
                 }
             }
         }
@@ -161,7 +165,7 @@ impl App {
             Ok(reader) => {
                 // cancel pending thumbnail decodes while reading but keep browse page and cached thumbs
                 self.state.worker.clear_queue();
-                self.browse.thumbs.retain(|_, v| v.is_some());
+                self.browse.retain_loaded_thumbs();
                 let prog = reader.progress();
                 self.reader = Some(reader);
                 Some(prog)
@@ -210,6 +214,7 @@ impl App {
                     s.progress.insert(reader.path.clone(), reader.progress());
                     s.in_reader = false;
                 }
+                self.browse.history_dirty = true;
                 root.context_mut().request_full_flash();
             }
         } else if let Some(entry) = root

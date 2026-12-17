@@ -76,6 +76,7 @@ impl Reader {
         BookProgress {
             page: self.page_index,
             total: self.total_pages,
+            last_read: crate::platform::unix_now(),
         }
     }
 

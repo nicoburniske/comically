@@ -5,8 +5,10 @@ mod sim;
 
 use std::{
     collections::HashMap,
+    fmt::Write,
     fs,
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use blit::Paint;
@@ -80,65 +82,74 @@ impl Settings {
         if let Some(dir) = &s.cache_dir {
             let _ = fs::create_dir_all(dir);
         }
-        if let Some(raw) = state_file.and_then(|p| fs::read_to_string(p).ok()) {
-            for line in raw.lines() {
-                let line = line.trim();
-                if let Some(path) = line.strip_prefix("dir=") {
-                    let p = PathBuf::from(path);
-                    if p.is_dir() {
-                        s.dir = p;
-                    }
-                } else if let Some(v) = line.strip_prefix("view=") {
-                    s.view = if v == "list" { LibraryView::List } else { LibraryView::Grid };
-                } else if let Some(v) = line.strip_prefix("rtl=") {
-                    s.rtl = v != "0";
-                } else if let Some(v) = line.strip_prefix("flash=") {
-                    s.flash_interval = match v {
-                        "off" => None,
-                        n => n.parse().ok(),
-                    };
-                } else if let Some(v) = line.strip_prefix("dither=") {
-                    s.dither = v != "0";
-                } else if let Some(v) = line.strip_prefix("contrast=") {
-                    s.contrast = match v {
-                        "auto" => Contrast::Auto,
-                        "high" | "1" => Contrast::High,
-                        _ => Contrast::Off,
-                    };
-                } else if let Some(v) = line.strip_prefix("auto_crop=") {
-                    s.auto_crop = v == "1";
-                } else if let Some(v) = line.strip_prefix("rotate_spreads=") {
-                    s.rotate_spreads = v == "1";
-                } else if let Some(v) = line.strip_prefix("panel_zoom=") {
-                    match v {
-                        "off" => s.panel_zoom_ms = None,
-                        n => {
-                            if let Ok(ms) = n.parse::<u32>() {
-                                s.panel_zoom_ms = Some(ms.clamp(150, 2000));
-                            }
-                        }
-                    }
-                } else if let Some(v) = line.strip_prefix("dark=") {
-                    s.dark_mode = v == "1";
-                } else if let Some(path) = line.strip_prefix("last_book=") {
-                    let p = PathBuf::from(path);
-                    if p.exists() {
-                        s.last_book = Some(p);
-                    }
-                } else if let Some(v) = line.strip_prefix("in_reader=") {
-                    s.in_reader = v == "1";
-                } else if let Some(rest) = line.strip_prefix("book=")
-                    && let Some((counts, path)) = rest.split_once('|')
-                    && let Some((page, total)) = counts.split_once('/')
-                    && let (Ok(page), Ok(total)) = (page.parse(), total.parse())
-                {
-                    s.progress.insert(PathBuf::from(path), BookProgress { page, total });
-                } else if !line.is_empty() && !line.contains('=') {
-                    let p = PathBuf::from(line);
+        let Some(raw) = state_file.and_then(|p| fs::read_to_string(p).ok()) else {
+            return s;
+        };
+
+        for line in raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            let Some((k, v)) = line.split_once('=') else {
+                let p = PathBuf::from(line);
+                if p.is_dir() {
+                    s.dir = p;
+                }
+                continue;
+            };
+            match k {
+                "dir" => {
+                    let p = PathBuf::from(v);
                     if p.is_dir() {
                         s.dir = p;
                     }
                 }
+                "view" => s.view = if v == "list" { LibraryView::List } else { LibraryView::Grid },
+                "rtl" => s.rtl = v != "0",
+                "flash" => s.flash_interval = if v == "off" { None } else { v.parse().ok() },
+                "dither" => s.dither = v != "0",
+                "contrast" => {
+                    s.contrast = match v {
+                        "auto" => Contrast::Auto,
+                        "high" | "1" => Contrast::High,
+                        _ => Contrast::Off,
+                    }
+                }
+                "auto_crop" => s.auto_crop = v == "1",
+                "rotate_spreads" => s.rotate_spreads = v == "1",
+                "panel_zoom" => {
+                    s.panel_zoom_ms = match v {
+                        "off" => None,
+                        n => n.parse::<u32>().ok().map(|ms| ms.clamp(150, 2000)).or(s.panel_zoom_ms),
+                    }
+                }
+                "dark" => s.dark_mode = v == "1",
+                "last_book" => {
+                    let p = PathBuf::from(v);
+                    if p.exists() {
+                        s.last_book = Some(p);
+                    }
+                }
+                "in_reader" => s.in_reader = v == "1",
+                "book" => {
+                    if let Some((path, fields)) = v.split_once('\t') {
+                        let (mut page, mut total, mut last_read) = (None, None, 0u64);
+                        for (fk, fv) in fields.split('\t').filter_map(|f| f.split_once('=')) {
+                            match fk {
+                                "page" => page = fv.parse().ok(),
+                                "total" => total = fv.parse().ok(),
+                                "read" => last_read = fv.parse().unwrap_or(0),
+                                _ => {}
+                            }
+                        }
+                        if let (Some(page), Some(total)) = (page, total) {
+                            s.progress.insert(PathBuf::from(path), BookProgress { page, total, last_read });
+                        }
+                    } else if let Some((counts, path)) = v.split_once('|')
+                        && let Some((page, total)) = counts.split_once('/')
+                        && let (Ok(page), Ok(total)) = (page.parse(), total.parse())
+                    {
+                        s.progress.insert(PathBuf::from(path), BookProgress { page, total, last_read: 0 });
+                    }
+                }
+                _ => {}
             }
         }
         s
@@ -179,12 +190,17 @@ impl Settings {
                 out.push_str("in_reader=1\n");
             }
             for (path, prog) in &self.progress {
-                out.push_str(&format!(
-                    "book={}/{}|{}\n",
+                let _ = write!(
+                    out,
+                    "book={}\tpage={}\ttotal={}",
+                    path.to_string_lossy(),
                     prog.page,
                     prog.total,
-                    path.to_string_lossy()
-                ));
+                );
+                if prog.last_read > 0 {
+                    let _ = write!(out, "\tread={}", prog.last_read);
+                }
+                out.push('\n');
             }
             let _ = fs::write(state_file, out);
         }
@@ -195,12 +211,19 @@ impl Settings {
 pub struct BookProgress {
     pub page: usize,
     pub total: usize,
+    pub last_read: u64,
 }
 
 impl BookProgress {
     pub fn is_read(self) -> bool {
         self.total > 0 && self.page + 1 >= self.total
     }
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,4 +237,56 @@ pub enum Contrast {
     Off,
     Auto,
     High,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn book_progress_parses_legacy_and_forward_compat_fields() {
+        let dir = std::env::temp_dir().join(format!("comically-state-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let state_file = dir.join("state");
+        fs::write(
+            &state_file,
+            "book=12/100|/tmp/legacy.cbz\n\
+             book=/tmp/new=name.cbz\tpage=45\ttotal=200\tread=1700000000\tfuture=yes\n\
+             book=/tmp/noread.cbz\tpage=10\ttotal=50\n",
+        )
+        .unwrap();
+
+        let loaded = Settings::load(dir.clone(), Some(&state_file));
+        assert_eq!(
+            loaded.progress.get(&PathBuf::from("/tmp/legacy.cbz")),
+            Some(&BookProgress {
+                page: 12,
+                total: 100,
+                last_read: 0,
+            })
+        );
+        assert_eq!(
+            loaded.progress.get(&PathBuf::from("/tmp/new=name.cbz")),
+            Some(&BookProgress {
+                page: 45,
+                total: 200,
+                last_read: 1_700_000_000,
+            })
+        );
+        assert_eq!(
+            loaded.progress.get(&PathBuf::from("/tmp/noread.cbz")),
+            Some(&BookProgress {
+                page: 10,
+                total: 50,
+                last_read: 0,
+            })
+        );
+
+        let saved_file = dir.join("state2");
+        loaded.save(Some(&saved_file));
+        let reloaded = Settings::load(dir.clone(), Some(&saved_file));
+        assert_eq!(reloaded.progress, loaded.progress);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

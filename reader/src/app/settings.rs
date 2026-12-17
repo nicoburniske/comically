@@ -185,7 +185,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         if right.child().build(Button::new().label("CLEAR")) {
             clear_thumb_cache(right.context_mut().settings().cache_dir.as_deref());
             state.worker.clear_queue();
-            browse.thumbs.clear();
+            browse.clear_thumbs();
             state.cache_stats = Some((0, 0));
         }
     }

@@ -72,6 +72,7 @@ pub enum DecodeJob {
         entry: BrowseEntry,
         w: u32,
         h: u32,
+        small: bool,
         cache_dir: Option<PathBuf>,
     },
 }
@@ -89,6 +90,7 @@ pub enum DecodeResult {
     },
     CoverThumb {
         path: PathBuf,
+        small: bool,
         page: Option<GrayPage>,
     },
 }
@@ -150,10 +152,15 @@ impl DecodeWorker {
                             entry,
                             w,
                             h,
+                            small,
                             cache_dir,
                         } => {
                             let page = load_or_decode_thumb(&entry, w, h, cache_dir.as_deref(), &mut scratch);
-                            DecodeResult::CoverThumb { path: entry.path, page }
+                            DecodeResult::CoverThumb {
+                                path: entry.path,
+                                small,
+                                page,
+                            }
                         }
                     };
                     worker.done.lock().unwrap().push(result);
