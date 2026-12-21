@@ -6,7 +6,7 @@ mod splash;
 mod utils;
 
 use blit::{
-    input::{Input, Key},
+    input::{Input, Key, Modifiers},
     Scope,
 };
 use blit_tui::{
@@ -84,7 +84,7 @@ pub fn run(
         rx,
         wake,
     };
-    while session.pump(&mut context, |ui| app.show(ui))? {}
+    while session.pump(&mut context, |ui| app.build(ui))? {}
     Ok(())
 }
 
@@ -109,7 +109,7 @@ enum View {
 }
 
 impl App {
-    fn show(&mut self, mut ui: Ui<'_>) {
+    fn build(&mut self, mut ui: Ui<'_>) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
                 Event::Progress(event) => self.progress.handle_event(event),
@@ -122,11 +122,13 @@ impl App {
                 .next()
                 .map(|character| (Key::Character(character), false)),
             Input::Key(key) if key.pressed => {
-                if key.modifiers.control() && matches!(key.key, Key::Character('c' | 'd')) {
+                if key.modifiers.contains(Modifiers::CONTROL)
+                    && matches!(key.key, Key::Character('c' | 'd'))
+                {
                     ui.context_mut().quit = true;
                     return;
                 }
-                Some((key.key, key.modifiers.shift()))
+                Some((key.key, key.modifiers.contains(Modifiers::SHIFT)))
             }
             _ => None,
         };
@@ -135,13 +137,13 @@ impl App {
             return;
         }
         let mut ui = ui.layout(flex::column().align(Align::Stretch));
-        if let Some(splash) = &mut self.splash {
+        if let Some(splash) = &self.splash {
             if matches!(key, Some((Key::Escape, _))) {
                 ui.context_mut().quit = true;
                 return;
             }
             let skip = matches!(key, Some((Key::Character(' '), _)));
-            if !skip && !ui.child().item(flex::item().grow()).build(splash) {
+            if !skip && !splash.build(ui.child().item(flex::item().grow()).ui()) {
                 return;
             }
             self.splash = None;
@@ -178,88 +180,79 @@ impl App {
                 }
             }
         }
-        ui.child()
-            .item(flex::item().height(Sizing::fixed(2)))
-            .build(|ui: Ui<'_>| {
-                let mut header = ui.layout(flex::row().gap(1).align(Align::Stretch));
-                for (view, label) in [(View::Prepare, "prepare"), (View::Progress, "progress")] {
-                    header
-                        .child()
-                        .item(flex::item().width(Sizing::fixed(20)))
-                        .build(|mut ui: Ui<'_>| {
-                            let press = ui.interact(interact::press());
-                            if press.clicked && self.config.modal.is_none() {
-                                self.view = view;
-                                self.error = None;
-                            }
-                            let selected = self.view == view;
-                            let mut tab = ui.layout(flex::column().align(Align::Stretch));
-                            if selected {
-                                tab.insert(
-                                    Block::new().border(
-                                        Border::new(Color::CYAN).sides(BorderSides::BOTTOM),
-                                    ),
-                                );
-                            }
-                            tab.child()
-                                .item(flex::item().height(Sizing::fixed(1)))
-                                .build(|mut ui: Ui<'_>| {
-                                    if press.hovered {
-                                        ui.insert(Block::new().background(Color::DARK_GRAY));
-                                    }
-                                    ui.insert(
-                                        Text::new(label)
-                                            .color(if press.hovered {
-                                                Color::WHITE
-                                            } else if selected {
-                                                Color::CYAN
-                                            } else {
-                                                Color::Reset
-                                            })
-                                            .attributes(if selected {
-                                                TextAttributes::BOLD
-                                            } else {
-                                                TextAttributes::NONE
-                                            })
-                                            .options(
-                                                TextOptions::new()
-                                                    .horizontal_align(HorizontalAlign::Center),
-                                            ),
-                                    );
-                                });
-                        });
+        {
+            let mut header = ui
+                .child()
+                .item(flex::item().height(2))
+                .layout(flex::row().gap(1).align(Align::Stretch));
+            for (view, label) in [(View::Prepare, "prepare"), (View::Progress, "progress")] {
+                let mut ui = header.child().item(flex::item().width(20)).ui();
+                let press = ui.interact(interact::press());
+                if press.clicked && self.config.modal.is_none() {
+                    self.view = view;
+                    self.error = None;
                 }
-                header
-                    .child()
-                    .item(flex::item().width(Sizing::grow()))
-                    .insert(
-                        // solid badge like the panel headers, cyan to match the active tab
-                        RichText::new(
-                            " comically ",
-                            &[Span::new(0..11).style(
-                                SpanStyle::new().color(Color::BLACK).background(Color::CYAN),
-                            )],
-                        )
-                        .attributes(TextAttributes::BOLD)
-                        .options(
-                            TextOptions::new()
-                                .horizontal_align(HorizontalAlign::Right)
-                                .vertical_align(VerticalAlign::Center),
-                        ),
+                let selected = self.view == view;
+                let mut tab = ui.layout(flex::column().align(Align::Stretch));
+                if selected {
+                    tab.insert(
+                        Block::new().border(Border::new(Color::CYAN).sides(BorderSides::BOTTOM)),
                     );
-            });
-        ui.child_in(Scope::ROOT, self.view as u8)
-            .item(flex::item().grow())
-            .build(|ui: Ui<'_>| {
-                if let Some(error) = &self.error {
-                    error.show(ui);
-                } else {
-                    match self.view {
-                        View::Prepare => start |= self.config.show(ui),
-                        View::Progress => self.progress.show(ui, &self.output_dir),
-                    }
                 }
-            });
+                let mut ui = tab.child().item(flex::item().height(1)).ui();
+                if press.hovered {
+                    ui.insert(Block::new().background(Color::DARK_GRAY));
+                }
+                ui.insert(
+                    Text::new(label)
+                        .color(if press.hovered {
+                            Color::WHITE
+                        } else if selected {
+                            Color::CYAN
+                        } else {
+                            Color::Reset
+                        })
+                        .attributes(if selected {
+                            TextAttributes::BOLD
+                        } else {
+                            TextAttributes::NONE
+                        })
+                        .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
+                );
+            }
+            header
+                .child()
+                .item(flex::item().width(Sizing::grow()))
+                .insert(
+                    // solid badge like the panel headers, cyan to match the active tab
+                    RichText::new(
+                        " comically ",
+                        &[Span::new(0..11)
+                            .style(SpanStyle::new().color(Color::BLACK).background(Color::CYAN))],
+                    )
+                    .attributes(TextAttributes::BOLD)
+                    .options(
+                        TextOptions::new()
+                            .horizontal_align(HorizontalAlign::Right)
+                            .vertical_align(VerticalAlign::Center),
+                    ),
+                );
+        }
+        {
+            let body = ui
+                .child()
+                .key(Scope::ROOT, self.view as u8)
+                .item(flex::item().grow())
+                .ui();
+            if let Some(error) = &self.error {
+                error.build(body);
+            } else {
+                match self.view {
+                    View::Prepare => start |= self.config.build(body),
+                    View::Progress => self.progress.build(body, &self.output_dir),
+                }
+            }
+        }
         let footer = if self.error.is_some() {
             "esc: back  q: quit"
         } else {
@@ -268,12 +261,9 @@ impl App {
                 View::Progress => "↑/↓/j/k: scroll  r: retry failed  tab/shift+tab: views  esc: prepare  q: quit",
             }
         };
-        ui.child()
-            .item(flex::item().height(Sizing::fixed(1)))
-            .insert(
-                Text::new(footer)
-                    .options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
-            );
+        ui.child().item(flex::item().height(1)).insert(
+            Text::new(footer).options(TextOptions::new().horizontal_align(HorizontalAlign::Center)),
+        );
         if start {
             let config = &self.config.config;
             for (file, checked) in &mut self.config.files {

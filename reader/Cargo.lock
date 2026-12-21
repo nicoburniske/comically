@@ -101,20 +101,19 @@ checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 [[package]]
 name = "blit-cpu"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+source = "git+https://github.com/nicoburniske/blit?rev=7b488c846165#7b488c846165bafe6aa8ff2c16d0025ed54b7aca"
 dependencies = [
  "blit-gui",
  "blit-ui",
  "blit-util",
  "fearless_simd",
- "kurbo",
  "libm",
 ]
 
 [[package]]
 name = "blit-gui"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+source = "git+https://github.com/nicoburniske/blit?rev=7b488c846165#7b488c846165bafe6aa8ff2c16d0025ed54b7aca"
 dependencies = [
  "blit-ui",
  "hashbrown 0.17.2",
@@ -124,12 +123,12 @@ dependencies = [
 [[package]]
 name = "blit-ui"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+source = "git+https://github.com/nicoburniske/blit?rev=7b488c846165#7b488c846165bafe6aa8ff2c16d0025ed54b7aca"
 
 [[package]]
 name = "blit-util"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+source = "git+https://github.com/nicoburniske/blit?rev=7b488c846165#7b488c846165bafe6aa8ff2c16d0025ed54b7aca"
 dependencies = [
  "hashbrown 0.17.2",
 ]
@@ -137,7 +136,7 @@ dependencies = [
 [[package]]
 name = "blit-widget"
 version = "0.1.0"
-source = "git+https://github.com/nicoburniske/blit?branch=master#bb202ec656864108d3e64c0d13d5e1e6956e512f"
+source = "git+https://github.com/nicoburniske/blit?rev=7b488c846165#7b488c846165bafe6aa8ff2c16d0025ed54b7aca"
 dependencies = [
  "blit-ui",
  "libm",
@@ -396,15 +395,6 @@ checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "euclid"
-version = "0.22.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1a05365e3b1c6d1650318537c7460c6923f1abdd272ad6842baa2b509957a06"
-dependencies = [
- "num-traits",
 ]
 
 [[package]]
@@ -678,19 +668,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kurbo"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
-dependencies = [
- "arrayvec",
- "euclid",
- "libm",
- "polycool",
- "smallvec",
-]
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -824,7 +801,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
- "libm",
 ]
 
 [[package]]
@@ -1198,16 +1174,6 @@ dependencies = [
  "pin-project-lite",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "polycool"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50596ddc09eb5ad5f75cacd40209568e66df71baf86e1499a0e99c4cff12a5a6"
-dependencies = [
- "arrayvec",
- "libm",
 ]
 
 [[package]]

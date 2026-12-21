@@ -1,4 +1,4 @@
-use blit::{state, Sides, StrSource, Widget};
+use blit::{Content, Sides, StrSource};
 use blit_tui::{
     cell::{Cell, CellStyle},
     color::Color,
@@ -64,31 +64,27 @@ pub fn control<'a>(
     column
         .child()
         .insert(Text::new(format_args!("{label} [{key}]")));
-    column
-        .child()
-        .item(flex::item().height(Sizing::fixed(3)))
-        .build(|mut ui: Ui<'_>| {
-            let press = ui.interact(interact::press());
-            ui.insert(Block::new().background(Color::Reset));
-            ui.insert(Tint::new(
-                [128; 3],
-                if open || press.hovered { 160 } else { 128 },
-            ));
-            let mut row = ui
-                .layout(flex::row().gap(1).align(Align::Stretch))
-                .pad(Sides::xy(2, 1));
-            row.child()
-                .item(flex::item().width(Sizing::grow()))
-                .insert(Text::new(value).options(TextOptions::new().max_lines(1)));
-            row.child()
-                .item(flex::item().width(Sizing::fixed(1)))
-                .insert(Text::new(if open { "▴" } else { "▾" }).color(if open {
-                    Color::CYAN
-                } else {
-                    Color::Reset
-                }));
-            press.clicked
-        })
+    let mut ui = column.child().item(flex::item().height(3)).ui();
+    let press = ui.interact(interact::press());
+    ui.insert(Block::new().background(Color::Reset));
+    ui.insert(Tint::new(
+        [128; 3],
+        if open || press.hovered { 160 } else { 128 },
+    ));
+    let mut row = ui
+        .layout(flex::row().gap(1).align(Align::Stretch))
+        .pad(Sides::xy(2, 1));
+    row.child()
+        .item(flex::item().width(Sizing::grow()))
+        .insert(Text::new(value).options(TextOptions::new().max_lines(1)));
+    row.child().item(flex::item().width(1)).insert(
+        Text::new(if open { "▴" } else { "▾" }).color(if open {
+            Color::CYAN
+        } else {
+            Color::Reset
+        }),
+    );
+    press.clicked
 }
 
 pub fn adjuster(
@@ -108,12 +104,14 @@ pub fn adjuster(
     );
     let mut row = column
         .child()
-        .item(flex::item().height(Sizing::fixed(3)))
+        .item(flex::item().height(3))
         .layout(flex::row().align(Align::Stretch));
-    let minus = row
-        .child()
-        .item(flex::item().width(Sizing::fixed(5)))
-        .build(|ui: Ui<'_>| button(ui, "−", true, Color::CYAN));
+    let minus = button(
+        row.child().item(flex::item().width(5)).ui(),
+        "−",
+        true,
+        Color::CYAN,
+    );
     row.child().item(flex::item().width(Sizing::grow())).insert(
         Text::new(value).color(Color::CYAN).options(
             TextOptions::new()
@@ -121,19 +119,19 @@ pub fn adjuster(
                 .vertical_align(VerticalAlign::Center),
         ),
     );
-    let plus = row
-        .child()
-        .item(flex::item().width(Sizing::fixed(5)))
-        .build(|ui: Ui<'_>| button(ui, "+", true, Color::CYAN));
+    let plus = button(
+        row.child().item(flex::item().width(5)).ui(),
+        "+",
+        true,
+        Color::CYAN,
+    );
     i8::from(plus) - i8::from(minus)
 }
 
 pub struct SelectedRow;
 
-impl Widget<TuiContext, state::Insert> for SelectedRow {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, state::Insert>) {
+impl Content<TuiContext> for SelectedRow {
+    fn insert(self, ui: &mut Ui<'_>) {
         ui.paint(|cx, area| {
             cx.context_mut()
                 .renderer

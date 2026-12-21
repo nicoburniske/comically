@@ -1,4 +1,4 @@
-use blit::{state, LogicalRect, Size, Ui, Widget};
+use blit::{Content, Fit, LogicalRect, Size, Ui};
 use blit_gui::{
     color::Color,
     path::{Cap, FillRule, Join, PathBuilder, Stroke},
@@ -37,15 +37,13 @@ impl Icon {
     }
 }
 
-impl<C: Context> Widget<C, state::Insert> for Icon {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, C, state::Insert>) {
+impl<C: Context> Content<C> for Icon {
+    fn insert(self, ui: &mut Ui<'_, C>) {
         let intrinsic = match self.glyph {
             Glyph::Battery(..) => Size::new((self.size * 1.75).round(), self.size),
             _ => Size::new(self.size, self.size),
         };
-        ui.measure(move |_, constraints| constraints.constrain(intrinsic));
+        ui.fit(Fit::exact(intrinsic));
         ui.paint(move |cx, area| {
             paint_glyph(cx.context_mut(), area, self.glyph, self.size, self.color)
         });
@@ -340,11 +338,8 @@ pub enum CornerBadge {
     Read,
 }
 
-impl<C: Context> Widget<C, state::Insert> for CornerBadge {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, C, state::Insert>) {
-        ui.measure(|_, constraints| constraints.constrain(Size::new(0.0, 0.0)));
+impl<C: Context> Content<C> for CornerBadge {
+    fn insert(self, ui: &mut Ui<'_, C>) {
         ui.paint(move |cx, area| {
             let cx = cx.context_mut();
             let d = 72.0f32.min(area.width * 0.35).min(area.height * 0.35);

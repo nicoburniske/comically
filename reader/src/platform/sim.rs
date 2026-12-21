@@ -4,12 +4,14 @@ use blit_cpu::{Renderer, RendererConfig, Scanline, VecBuffer};
 use super::{Context, Settings};
 use crate::{
     Cli,
+    comic::DecodeWorker,
     font::FontdueText,
     pixel::{Gray8, GrayPage, paint_gray_page},
 };
 
 struct SimContext {
     renderer: Renderer<VecBuffer<Gray8>, Scanline>,
+    worker: &'static DecodeWorker,
     brightness: u8,
     auto_brightness: bool,
     warmth: u8,
@@ -18,7 +20,13 @@ struct SimContext {
 }
 
 impl SimContext {
-    fn new(width: u32, height: u32, font_path: Option<&std::path::Path>, settings: Settings) -> Result<Self, String> {
+    fn new(
+        width: u32,
+        height: u32,
+        font_path: Option<&std::path::Path>,
+        settings: Settings,
+        worker: &'static DecodeWorker,
+    ) -> Result<Self, String> {
         let text = FontdueText::load(font_path)?;
         let config = RendererConfig {
             damage_tile_size: 32,
@@ -32,6 +40,7 @@ impl SimContext {
         .strategy(Scanline::default());
         Ok(Self {
             renderer,
+            worker,
             brightness: 12,
             auto_brightness: false,
             warmth: 6,
@@ -53,11 +62,6 @@ impl blit::HasFrameStore for SimContext {
     fn store_mut(&mut self) -> blit::FrameStoreMut<'_> {
         self.renderer.store_mut()
     }
-}
-
-impl blit_widget::Context for SimContext {
-    const SLOP: f32 = 24.0;
-    const MOUSE_SLOP: f32 = 4.0;
 }
 
 impl blit_gui::Context for SimContext {
@@ -117,6 +121,10 @@ impl Context for SimContext {
         &mut self.settings
     }
 
+    fn worker(&self) -> &DecodeWorker {
+        self.worker
+    }
+
     fn quit(&mut self) {
         self.should_quit = true;
     }
@@ -134,7 +142,7 @@ mod window {
     };
 
     use blit::{
-        FrameInfo, LogicalSize, Point, Tree, Ui,
+        LogicalSize, Point, Slop, Tree, Ui,
         input::{Input, TouchPhase},
     };
     use softbuffer::{Context as SbContext, Surface};
@@ -178,22 +186,19 @@ mod window {
         }
 
         fn step_and_present(&mut self, input: Input<f32>) {
-            let screen = LogicalSize::new(self.panel_w as f32, self.panel_h as f32);
             self.cx.renderer.reset_frame();
             self.tree.build(
                 &mut self.cx,
-                FrameInfo::new(screen),
                 self.start.elapsed(),
                 input,
                 |ui: Ui<'_, SimContext>| self.app.build(ui),
             );
             self.tree.layout(&mut self.cx);
 
-            while self.tree.has_pending_redraw() && !self.cx.should_quit {
+            while self.tree.next_wake().is_some_and(|wake| wake <= self.start.elapsed()) && !self.cx.should_quit {
                 self.cx.renderer.reset_frame();
                 self.tree.build(
                     &mut self.cx,
-                    FrameInfo::new(screen),
                     self.start.elapsed(),
                     Input::None,
                     |ui: Ui<'_, SimContext>| self.app.build(ui),
@@ -252,7 +257,7 @@ mod window {
 
     impl ApplicationHandler<()> for SimApp {
         fn user_event(&mut self, _event_loop: &ActiveEventLoop, _event: ()) {
-            if self.app.drain_decoded() {
+            if self.app.drain_decoded(self.cx.worker) {
                 self.step_and_present(Input::None);
             }
         }
@@ -291,7 +296,7 @@ mod window {
                     return;
                 }
             }
-            if let Some(deadline) = self.tree.next_timer_deadline()
+            if let Some(deadline) = self.tree.next_wake()
                 && self.start.elapsed() >= deadline
             {
                 self.step_and_present(Input::None);
@@ -300,7 +305,7 @@ mod window {
                     return;
                 }
             }
-            if let Some(deadline) = self.tree.next_timer_deadline() {
+            if let Some(deadline) = self.tree.next_wake() {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(self.start + deadline));
             } else {
                 event_loop.set_control_flow(ControlFlow::Wait);
@@ -401,20 +406,23 @@ mod window {
     pub fn run(cli: Cli) -> Result<(), String> {
         let settings = super::Settings::load(cli.comics_dir, cli.state_file.as_deref());
         let initial_dir = settings.dir.clone();
-        let cx = SimContext::new(cli.width, cli.height, cli.font_path.as_deref(), settings)?;
         let event_loop = EventLoop::<()>::with_user_event().build().map_err(|e| e.to_string())?;
         event_loop.set_control_flow(ControlFlow::Wait);
         let proxy = event_loop.create_proxy();
-        let mut app = App::new(initial_dir, (cli.width, cli.height), move || {
+        let worker = crate::comic::DecodeWorker::spawn((cli.width, cli.height), move || {
             let _ = proxy.send_event(());
         });
-        app.resume_if_needed(&cx.settings);
+        let cx = SimContext::new(cli.width, cli.height, cli.font_path.as_deref(), settings, worker)?;
+        let mut app = App::new(initial_dir);
+        app.resume_if_needed(&cx.settings, cx.worker);
 
+        let mut tree = Tree::new(LogicalSize::new(cli.width as f32, cli.height as f32));
+        tree.set_slop(Slop::new().touch(24.0).mouse(4.0));
         let mut sim = SimApp {
             panel_w: cli.width,
             panel_h: cli.height,
             app,
-            tree: Tree::default(),
+            tree,
             cx,
             window: None,
             surface: None,

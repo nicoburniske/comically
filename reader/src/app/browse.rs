@@ -4,7 +4,7 @@ use std::{
     path::PathBuf,
 };
 
-use blit::{Id, Scope, Sides, Ui, Widget, state};
+use blit::{Id, Scope, Sides, Ui};
 use blit_gui::{
     rectangle::Rectangle,
     style::Border,
@@ -14,7 +14,7 @@ use blit_widget::{
     interact,
     layout::{
         Align, Justify,
-        absolute::{self, Anchor, Sizing},
+        absolute::{self, Sizing},
         flex,
     },
 };
@@ -22,7 +22,7 @@ use blit_widget::{
 use super::{
     icons::{CornerBadge, Glyph, Icon},
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, ButtonKind, LongPress, Swipe, UniformGrid},
+    widgets::{Button, ButtonKind, LongPress, UniformGrid},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, scan_dir},
@@ -55,7 +55,6 @@ pub struct Browse {
     pub entries: Vec<BrowseEntry>,
     pub thumbs: HashMap<PathBuf, Option<GrayPage>>,
     pub row_thumbs: HashMap<PathBuf, Option<GrayPage>>,
-    pub worker: &'static DecodeWorker,
     pub page: usize,
     pub menu_item: Option<(BrowseEntry, bool)>,
     pub status: Option<String>,
@@ -68,14 +67,13 @@ pub struct Browse {
 }
 
 impl Browse {
-    pub fn new(dir: PathBuf, worker: &'static DecodeWorker) -> Self {
+    pub fn new(dir: PathBuf) -> Self {
         let entries = scan_dir(&dir);
         Self {
             dir,
             entries,
             thumbs: HashMap::new(),
             row_thumbs: HashMap::new(),
-            worker,
             page: 0,
             menu_item: None,
             status: None,
@@ -98,22 +96,17 @@ impl Browse {
         self.row_thumbs.retain(|_, v| v.is_some());
     }
 
-    fn set_dir(&mut self, dir: PathBuf) {
+    fn set_dir(&mut self, dir: PathBuf, worker: &DecodeWorker) {
         self.dir = dir;
         self.entries = scan_dir(&self.dir);
-        self.worker.clear_queue();
+        worker.clear_queue();
         self.retain_loaded_thumbs();
         self.page = 0;
         self.menu_item = None;
         self.status = None;
     }
-}
 
-impl<C: Context> Widget<C> for &mut Browse {
-    type Response = Option<BrowseEntry>;
-
-    fn build(self, mut ui: Ui<'_, C>) -> Option<BrowseEntry> {
-        let (swipe, _) = ui.interact(Swipe);
+    pub fn build<C: Context>(&mut self, ui: Ui<'_, C>, swipe: i8) -> Option<BrowseEntry> {
         enum Event {
             None,
             Select(BrowseEntry),
@@ -214,7 +207,7 @@ impl<C: Context> Widget<C> for &mut Browse {
                     .child()
                     .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
                 if let Some(tab) = segments(
-                    &mut row,
+                    row.child().ui(),
                     &[("LIBRARY", Tab::Library), ("HISTORY", Tab::History)],
                     self.tab,
                 ) {
@@ -224,26 +217,20 @@ impl<C: Context> Widget<C> for &mut Browse {
                 match self.tab {
                     Tab::Library => {
                         let view_glyph = if view == LibraryView::List { Glyph::Grid } else { Glyph::List };
-                        if actions
-                            .child()
-                            .build(Button::new().icon(view_glyph).kind(ButtonKind::Large))
-                        {
+                        if Button::new().icon(view_glyph).kind(ButtonKind::Large).build(actions.child().ui()) {
                             event = Event::ToggleView;
                         }
-                        if actions
-                            .child()
-                            .build(Button::new().icon(Glyph::Refresh).kind(ButtonKind::Large))
-                        {
+                        if Button::new().icon(Glyph::Refresh).kind(ButtonKind::Large).build(actions.child().ui()) {
                             event = Event::Reload;
                         }
                     }
                     Tab::History => {
-                        if actions.child().build(
-                            Button::new()
-                                .label("CLEAR")
-                                .kind(ButtonKind::Large)
-                                .enabled(!self.history_entries.is_empty()),
-                        ) {
+                        if Button::new()
+                            .label("CLEAR")
+                            .kind(ButtonKind::Large)
+                            .enabled(!self.history_entries.is_empty())
+                            .build(actions.child().ui())
+                        {
                             event = Event::ClearHistory;
                         }
                     }
@@ -261,10 +248,8 @@ impl<C: Context> Widget<C> for &mut Browse {
                             .child()
                             .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
                         {
-                            let mut ui = sub
-                                .child()
-                                .hit(Sides::all(sz::HIT))
-                                .item(flex::item().grow().height(75.0));
+                            let mut ui = sub.child().item(flex::item().grow().height(75.0)).ui();
+                            ui.hit(Sides::all(sz::HIT));
                             let press = ui.interact(interact::press());
                             let fg = if press.active { color::MUTED } else { color::FG };
                             let mut back = ui.layout(flex::row().gap(sz::SM).align(Align::Center));
@@ -301,7 +286,7 @@ impl<C: Context> Widget<C> for &mut Browse {
                             .child()
                             .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
                         if let Some(filter) = segments(
-                            &mut bar,
+                            bar.child().ui(),
                             &[
                                 ("ALL", HistoryFilter::All),
                                 ("READING", HistoryFilter::Reading),
@@ -331,7 +316,7 @@ impl<C: Context> Widget<C> for &mut Browse {
             let content = page.child().item(flex::item().grow());
             if total_items == 0 {
                 let mut empty = content.layout(flex::column().align(Align::Stretch));
-                let mut slot = empty.child().item(flex::item().grow());
+                let slot = empty.child().item(flex::item().grow());
                 let opts = TextOptions::new()
                     .horizontal_align(HorizontalAlign::Center)
                     .vertical_align(VerticalAlign::Center);
@@ -362,18 +347,9 @@ impl<C: Context> Widget<C> for &mut Browse {
                     .pad(Sides::y(sz::LG));
                 for idx in start..end {
                     let entry = &self.entries[idx];
-                    let request = (entry.kind != EntryKind::Folder && !self.thumbs.contains_key(&entry.path))
-                        .then(|| {
-                            self.thumbs.insert(entry.path.clone(), None);
-                            ThumbRequest {
-                                worker: self.worker,
-                                entry: entry.clone(),
-                                small: false,
-                            }
-                        });
-                    let thumb = self.thumbs.get(&entry.path).and_then(Clone::clone);
+                    let (thumb, need_thumb) = lookup_thumb(&mut self.thumbs, entry);
                     let prog = grid.context_mut().settings().progress.get(&entry.path).copied();
-                    let (clicked, held) = grid_tile(&mut grid, idx, thumb, request, entry, prog);
+                    let (clicked, held) = grid_tile(grid.child().key(Scope::ROOT, idx).ui(), thumb, need_thumb, entry, prog);
                     if held {
                         event = Event::LongPress(entry.clone());
                     } else if clicked {
@@ -392,53 +368,48 @@ impl<C: Context> Widget<C> for &mut Browse {
                         let end = (start + per_page).min(self.entries.len());
                         for (slot, idx) in (start..end).enumerate() {
                             let entry = &self.entries[idx];
-                            let request = (entry.kind != EntryKind::Folder && !self.row_thumbs.contains_key(&entry.path))
-                                .then(|| {
-                                    self.row_thumbs.insert(entry.path.clone(), None);
-                                    ThumbRequest {
-                                        worker: self.worker,
-                                        entry: entry.clone(),
-                                        small: true,
-                                    }
-                                });
-                            let thumb = self.row_thumbs.get(&entry.path).and_then(Clone::clone);
+                            let (thumb, need_thumb) = lookup_thumb(&mut self.row_thumbs, entry);
                             let prog = list.context_mut().settings().progress.get(&entry.path).copied();
-                            let (clicked, held) =
-                                item_row(&mut list, idx, slot + 1 < per_page, thumb, request, entry, |row| {
-                                row.child().item(flex::item().grow()).insert(
-                                    Text::new(&entry.title)
-                                        .style(text_bold(sz::TEXT_MD, color::FG))
-                                        .options(
-                                            TextOptions::new()
-                                                .overflow(TextOverflow::Ellipsis)
-                                                .vertical_align(VerticalAlign::Center),
-                                        ),
-                                );
-                                let mut meta = row.child().layout(flex::row().gap(sz::SM).align(Align::Center));
-                                match (prog, entry.item_count) {
-                                    (Some(p), _) if p.is_read() => {
-                                        meta.child().insert(Icon::new(Glyph::Check, sz::ICON_SM, color::FG));
-                                    }
-                                    (Some(p), _) => {
-                                        meta.child().insert(
-                                            Text::new(format_args!("{} / {}", p.page + 1, p.total))
-                                                .style(text(sz::TEXT_XS, color::MUTED))
-                                                .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-                                        );
-                                    }
-                                    (None, Some(n)) => {
-                                        meta.child().insert(Icon::new(Glyph::File, sz::ICON_SM, color::MUTED));
-                                        meta.child().insert(
-                                            Text::new(format_args!("{n}"))
-                                                .style(text(sz::TEXT_XS, color::MUTED))
-                                                .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-                                        );
-                                    }
-                                    (None, None) => {}
+                            let (clicked, held, mut row) = item_row(
+                                list.child().key(Scope::ROOT, idx).ui(),
+                                slot + 1 < per_page,
+                                thumb,
+                                need_thumb,
+                                entry,
+                            );
+                            row.child().item(flex::item().grow()).insert(
+                                Text::new(&entry.title)
+                                    .style(text_bold(sz::TEXT_MD, color::FG))
+                                    .options(
+                                        TextOptions::new()
+                                            .overflow(TextOverflow::Ellipsis)
+                                            .vertical_align(VerticalAlign::Center),
+                                    ),
+                            );
+                            let mut meta = row.child().layout(flex::row().gap(sz::SM).align(Align::Center));
+                            match (prog, entry.item_count) {
+                                (Some(p), _) if p.is_read() => {
+                                    meta.child().insert(Icon::new(Glyph::Check, sz::ICON_SM, color::FG));
                                 }
-                                meta.child()
-                                    .insert(Icon::new(Glyph::ChevronRight, sz::ICON_SM, color::MUTED));
-                            });
+                                (Some(p), _) => {
+                                    meta.child().insert(
+                                        Text::new(format_args!("{} / {}", p.page + 1, p.total))
+                                            .style(text(sz::TEXT_XS, color::MUTED))
+                                            .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                                    );
+                                }
+                                (None, Some(n)) => {
+                                    meta.child().insert(Icon::new(Glyph::File, sz::ICON_SM, color::MUTED));
+                                    meta.child().insert(
+                                        Text::new(format_args!("{n}"))
+                                            .style(text(sz::TEXT_XS, color::MUTED))
+                                            .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                                    );
+                                }
+                                (None, None) => {}
+                            }
+                            meta.child()
+                                .insert(Icon::new(Glyph::ChevronRight, sz::ICON_SM, color::MUTED));
                             if held {
                                 event = Event::LongPress(entry.clone());
                             } else if clicked {
@@ -457,90 +428,86 @@ impl<C: Context> Widget<C> for &mut Browse {
                             .take(per_page)
                             .enumerate()
                         {
-                            let request = (!self.row_thumbs.contains_key(&entry.path)).then(|| {
-                                self.row_thumbs.insert(entry.path.clone(), None);
-                                ThumbRequest {
-                                    worker: self.worker,
-                                    entry: entry.clone(),
-                                    small: true,
-                                }
-                            });
-                            let thumb = self.row_thumbs.get(&entry.path).and_then(Clone::clone);
+                            let (thumb, need_thumb) = lookup_thumb(&mut self.row_thumbs, entry);
                             let prog = *prog;
-                            let (clicked, held) =
-                                item_row(&mut list, skip + slot, slot + 1 < per_page, thumb, request, entry, |row| {
-                                    {
-                                        let mut info = row.child().item(flex::item().grow()).layout(
-                                            flex::column()
-                                                .gap(sz::XS)
-                                                .align(Align::Stretch)
-                                                .justify(Justify::Center),
-                                        );
-                                        info.child().insert(
-                                            Text::new(&entry.title)
-                                                .style(text_bold(sz::TEXT_MD, color::FG))
-                                                .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
-                                        );
-                                        let age = Age(now, prog.last_read);
-                                        let folder = entry
-                                            .path
-                                            .parent()
-                                            .and_then(|p| p.file_name())
-                                            .filter(|s| !s.is_empty())
-                                            .map(|s| s.to_string_lossy());
-                                        match folder {
-                                            Some(dir) => info.child().insert(
-                                                Text::new(format_args!("{dir} · {age}"))
-                                                    .style(text(sz::TEXT_XS, color::MUTED))
-                                                    .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
-                                            ),
-                                            None => info.child().insert(
-                                                Text::new(format_args!("{age}"))
-                                                    .style(text(sz::TEXT_XS, color::MUTED))
-                                                    .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
-                                            ),
-                                        }
+                            let (clicked, held, mut row) = item_row(
+                                list.child().key(Scope::ROOT, skip + slot).ui(),
+                                slot + 1 < per_page,
+                                thumb,
+                                need_thumb,
+                                entry,
+                            );
+                            {
+                                let mut info = row.child().item(flex::item().grow()).layout(
+                                    flex::column()
+                                        .gap(sz::XS)
+                                        .align(Align::Stretch)
+                                        .justify(Justify::Center),
+                                );
+                                info.child().insert(
+                                    Text::new(&entry.title)
+                                        .style(text_bold(sz::TEXT_MD, color::FG))
+                                        .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
+                                );
+                                let age = Age(now, prog.last_read);
+                                let folder = entry
+                                    .path
+                                    .parent()
+                                    .and_then(|p| p.file_name())
+                                    .filter(|s| !s.is_empty())
+                                    .map(|s| s.to_string_lossy());
+                                match folder {
+                                    Some(dir) => info.child().insert(
+                                        Text::new(format_args!("{dir} · {age}"))
+                                            .style(text(sz::TEXT_XS, color::MUTED))
+                                            .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
+                                    ),
+                                    None => info.child().insert(
+                                        Text::new(format_args!("{age}"))
+                                            .style(text(sz::TEXT_XS, color::MUTED))
+                                            .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
+                                    ),
+                                }
+                            }
+                            if prog.is_read() {
+                                let mut badge = row.child().layout(flex::row().gap(sz::XS).align(Align::Center));
+                                badge.child().insert(Icon::new(Glyph::Check, sz::ICON_SM, color::FG));
+                                badge.child().insert(
+                                    Text::new("READ")
+                                        .style(text_bold(sz::TEXT_SM, color::FG))
+                                        .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
+                                );
+                            } else {
+                                let mut right = row.child().layout(
+                                    flex::column()
+                                        .gap(sz::XS)
+                                        .align(Align::End)
+                                        .justify(Justify::Center),
+                                );
+                                let bar_w = 180.0;
+                                let ratio =
+                                    ((prog.page + 1) as f32 / prog.total.max(1) as f32).clamp(0.0, 1.0);
+                                let fill_w = ((bar_w - sz::BORDER * 2.0) * ratio).round();
+                                {
+                                    let mut bar = right
+                                        .child()
+                                        .item(flex::item().width(bar_w).height(18.0))
+                                        .layout(flex::row().align(Align::Stretch))
+                                        .pad(sz::BORDER);
+                                    bar.insert(
+                                        Rectangle::new().background(color::BG).border(border(color::FG)),
+                                    );
+                                    if fill_w > 0.0 {
+                                        bar.child()
+                                            .item(flex::item().width(fill_w))
+                                            .insert(Rectangle::new().background(color::FG));
                                     }
-                                    if prog.is_read() {
-                                        let mut badge = row.child().layout(flex::row().gap(sz::XS).align(Align::Center));
-                                        badge.child().insert(Icon::new(Glyph::Check, sz::ICON_SM, color::FG));
-                                        badge.child().insert(
-                                            Text::new("READ")
-                                                .style(text_bold(sz::TEXT_SM, color::FG))
-                                                .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
-                                        );
-                                    } else {
-                                        let mut right = row.child().layout(
-                                            flex::column()
-                                                .gap(sz::XS)
-                                                .align(Align::End)
-                                                .justify(Justify::Center),
-                                        );
-                                        let bar_w = 180.0;
-                                        let ratio =
-                                            ((prog.page + 1) as f32 / prog.total.max(1) as f32).clamp(0.0, 1.0);
-                                        let fill_w = ((bar_w - sz::BORDER * 2.0) * ratio).round();
-                                        {
-                                            let mut bar = right
-                                                .child()
-                                                .item(flex::item().width(bar_w).height(18.0))
-                                                .layout(flex::row().align(Align::Stretch))
-                                                .pad(sz::BORDER);
-                                            bar.insert(
-                                                Rectangle::new().background(color::BG).border(border(color::FG)),
-                                            );
-                                            if fill_w > 0.0 {
-                                                bar.child()
-                                                    .item(flex::item().width(fill_w))
-                                                    .insert(Rectangle::new().background(color::FG));
-                                            }
-                                        }
-                                        right.child().insert(
-                                            Text::new(format_args!("{} / {}", prog.page + 1, prog.total))
-                                                .style(text(sz::TEXT_XS, color::MUTED)),
-                                        );
-                                    }
-                                });
+                                }
+                                right.child().insert(
+                                    Text::new(format_args!("{} / {}", prog.page + 1, prog.total))
+                                        .style(text(sz::TEXT_XS, color::MUTED)),
+                                );
+                            }
                             if held {
                                 event = Event::LongPress(entry.clone());
                             } else if clicked {
@@ -571,12 +538,12 @@ impl<C: Context> Widget<C> for &mut Browse {
             let mut footer = fcol
                 .child()
                 .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
-            if footer.child().build(
-                Button::new()
-                    .label("PREV")
-                    .icon(Glyph::ChevronLeft)
-                    .enabled(cur_page > 0),
-            ) {
+            if Button::new()
+                .label("PREV")
+                .icon(Glyph::ChevronLeft)
+                .enabled(cur_page > 0)
+                .build(footer.child().ui())
+            {
                 event = Event::Page(cur_page - 1);
             }
             footer.child().insert(
@@ -584,19 +551,20 @@ impl<C: Context> Widget<C> for &mut Browse {
                     .style(text_bold(sz::TEXT_MD, color::FG))
                     .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
             );
-            if footer.child().build(
-                Button::new()
-                    .label("NEXT")
-                    .icon(Glyph::ChevronRight)
-                    .icon_after(true)
-                    .enabled(cur_page + 1 < total_pages),
-            ) {
+            if Button::new()
+                .label("NEXT")
+                .icon(Glyph::ChevronRight)
+                .icon_after(true)
+                .enabled(cur_page + 1 < total_pages)
+                .build(footer.child().ui())
+            {
                 event = Event::Page(cur_page + 1);
             }
         }
 
         if self.confirm_clear {
-            let (backdrop, confirmed) = modal_card(&mut page, |card| {
+            let confirmed = {
+                let (backdrop, mut card) = modal_card(page.child().ui());
                 card.child()
                     .insert(Text::new("CLEAR READING HISTORY?").style(text_bold(sz::TEXT_MD, color::FG)));
                 card.child().insert(
@@ -605,15 +573,15 @@ impl<C: Context> Widget<C> for &mut Browse {
                 card.child()
                     .item(flex::item().height(sz::RULE))
                     .insert(Rectangle::new().background(color::RULE));
-                if card.child().build(Button::new().label("CLEAR").inverted(true)) {
+                if Button::new().label("CLEAR").inverted(true).build(card.child().ui()) {
                     Some(true)
-                } else if card.child().build(Button::new().label("CANCEL")) {
+                } else if Button::new().label("CANCEL").build(card.child().ui()) {
                     Some(false)
                 } else {
-                    None
+                    backdrop.then_some(false)
                 }
-            });
-            match confirmed.or(backdrop.then_some(false)) {
+            };
+            match confirmed {
                 Some(true) => {
                     self.confirm_clear = false;
                     for prog in page.context_mut().settings().progress.values_mut() {
@@ -637,7 +605,8 @@ impl<C: Context> Widget<C> for &mut Browse {
                 Close,
                 Delete,
             }
-            let (backdrop, mut result) = modal_card(&mut page, |card| {
+            let (backdrop, mut card) = modal_card(page.child().ui());
+            let mut result = 'menu: {
                 if confirm_delete {
                     card.child()
                         .insert(Text::new("DELETE PERMANENTLY?").style(text(sz::TEXT_XS, color::MUTED)));
@@ -649,13 +618,13 @@ impl<C: Context> Widget<C> for &mut Browse {
                     card.child()
                         .item(flex::item().height(sz::RULE))
                         .insert(Rectangle::new().background(color::RULE));
-                    if card.child().build(Button::new().label("DELETE").inverted(true)) {
-                        return MenuResult::Delete;
+                    if Button::new().label("DELETE").inverted(true).build(card.child().ui()) {
+                        break 'menu MenuResult::Delete;
                     }
-                    if card.child().build(Button::new().label("CANCEL")) {
+                    if Button::new().label("CANCEL").build(card.child().ui()) {
                         confirm_delete = false;
                     }
-                    return MenuResult::Open;
+                    break 'menu MenuResult::Open;
                 }
 
                 card.child().insert(
@@ -686,7 +655,7 @@ impl<C: Context> Widget<C> for &mut Browse {
                 let mut res = MenuResult::Open;
                 if !is_folder {
                     let toggle_label = if is_read { "MARK AS UNREAD" } else { "MARK AS READ" };
-                    if card.child().build(Button::new().label(toggle_label).inverted(!is_read)) {
+                    if Button::new().label(toggle_label).inverted(!is_read).build(card.child().ui()) {
                         let s = card.context_mut().settings();
                         if is_read {
                             s.progress.remove(&entry.path);
@@ -706,25 +675,26 @@ impl<C: Context> Widget<C> for &mut Browse {
                     }
                 }
                 if prog.is_some_and(|p| p.last_read > 0)
-                    && card.child().build(Button::new().label("REMOVE FROM HISTORY"))
+                    && Button::new().label("REMOVE FROM HISTORY").build(card.child().ui())
                 {
                     if let Some(p) = card.context_mut().settings().progress.get_mut(&entry.path) {
                         p.last_read = 0;
                     }
                     res = MenuResult::Close;
                 }
-                if prog.is_some() && !is_read && card.child().build(Button::new().label("RESET PROGRESS")) {
+                if prog.is_some() && !is_read && Button::new().label("RESET PROGRESS").build(card.child().ui()) {
                     card.context_mut().settings().progress.remove(&entry.path);
                     res = MenuResult::Close;
                 }
-                if card.child().build(Button::new().label("DELETE")) {
+                if Button::new().label("DELETE").build(card.child().ui()) {
                     confirm_delete = true;
                 }
-                if card.child().build(Button::new().label("CLOSE")) {
+                if Button::new().label("CLOSE").build(card.child().ui()) {
                     res = MenuResult::Close;
                 }
                 res
-            });
+            };
+            drop(card);
             if backdrop && matches!(result, MenuResult::Open) {
                 result = MenuResult::Close;
             }
@@ -782,7 +752,7 @@ impl<C: Context> Widget<C> for &mut Browse {
             }
             Event::Tab(tab) => {
                 if self.tab != tab {
-                    self.worker.clear_queue();
+                    page.context_mut().worker().clear_queue();
                     self.retain_loaded_thumbs();
                     self.tab = tab;
                     if tab == Tab::History {
@@ -815,7 +785,7 @@ impl<C: Context> Widget<C> for &mut Browse {
             Event::GoUp => {
                 if let Some(parent) = self.dir.parent().map(PathBuf::from) {
                     let prev = self.dir.clone();
-                    self.set_dir(parent.clone());
+                    self.set_dir(parent.clone(), page.context_mut().worker());
                     if let Some(pos) = self.entries.iter().position(|e| e.path == prev) {
                         self.page = pos / per_page;
                     }
@@ -826,12 +796,12 @@ impl<C: Context> Widget<C> for &mut Browse {
             }
             Event::Reload => {
                 let dir = self.dir.clone();
-                self.set_dir(dir);
+                self.set_dir(dir, page.context_mut().worker());
                 page.context_mut().request_full_flash();
                 None
             }
             Event::Page(next) => {
-                self.worker.clear_queue();
+                page.context_mut().worker().clear_queue();
                 self.retain_loaded_thumbs();
                 match self.tab {
                     Tab::Library => self.page = next,
@@ -842,7 +812,7 @@ impl<C: Context> Widget<C> for &mut Browse {
             }
             Event::Select(entry) => match entry.kind {
                 EntryKind::Folder => {
-                    self.set_dir(entry.path.clone());
+                    self.set_dir(entry.path.clone(), page.context_mut().worker());
                     page.context_mut().settings().dir = entry.path;
                     page.context_mut().request_full_flash();
                     None
@@ -856,133 +826,127 @@ impl<C: Context> Widget<C> for &mut Browse {
     }
 }
 
-fn segments<C: Context, T: Copy + PartialEq>(
-    parent: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
-    items: &[(&str, T)],
-    active: T,
-) -> Option<T> {
+fn lookup_thumb(
+    map: &mut HashMap<PathBuf, Option<GrayPage>>,
+    entry: &BrowseEntry,
+) -> (Option<GrayPage>, bool) {
+    match map.get(&entry.path) {
+        Some(t) => (t.clone(), false),
+        None if entry.kind != EntryKind::Folder => {
+            map.insert(entry.path.clone(), None);
+            (None, true)
+        }
+        None => (None, false),
+    }
+}
+
+fn segments<C: Context, T: Copy + PartialEq>(ui: Ui<'_, C>, items: &[(&str, T)], active: T) -> Option<T> {
     let mut picked = None;
-    let mut group = parent
-        .child()
-        .layout(flex::row().gap(sz::BORDER).align(Align::Stretch))
-        .pad(sz::BORDER);
+    let mut group = ui.layout(flex::row().gap(sz::BORDER).align(Align::Stretch)).pad(sz::BORDER);
     group.insert(Rectangle::new().background(color::FG));
     for &(label, value) in items {
-        if group.child().build(
-            Button::new()
-                .label(label)
-                .kind(ButtonKind::Segment)
-                .inverted(active == value),
-        ) {
+        if Button::new()
+            .label(label)
+            .kind(ButtonKind::Segment)
+            .inverted(active == value)
+            .build(group.child().ui())
+        {
             picked = Some(value);
         }
     }
     picked
 }
 
-fn modal_card<C: Context, R>(
-    root: &mut Ui<'_, C, impl state::Owned>,
-    body: impl FnOnce(&mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>) -> R,
-) -> (bool, R) {
-    let backdrop = {
-        let mut ui = root
-            .place(Id::ROOT, absolute::place().width(Sizing::full()).height(Sizing::full()))
-            .parent(Id::ROOT)
-            .z_index(25);
-        ui.insert(Rectangle::new().background(color::SCRIM));
-        ui.interact(interact::press()).clicked
-    };
-    let mut ui = root
-        .place(
-            Id::ROOT,
-            absolute::place()
-                .target_anchor(Anchor::Center)
-                .child_anchor(Anchor::Center)
-                .width(720.0),
-        )
-        .parent(Id::ROOT)
-        .z_index(35);
+/// a dimmed backdrop over the whole screen, whether it was tapped, and the card to fill
+fn modal_card<'a, C: Context>(ui: Ui<'a, C>) -> (bool, blit::Container<'a, C, flex::Layout<f32>>) {
+    let mut backdrop = ui.place(Id::ROOT, absolute::place().width(Sizing::full()).height(Sizing::full()));
+    backdrop.parent(Id::ROOT).z_index(25);
+    backdrop.insert(Rectangle::new().background(color::SCRIM));
+    let dismissed = backdrop.interact(interact::press()).clicked;
+    let mut ui = backdrop
+        .layout(flex::column().align(Align::Center).justify(Justify::Center))
+        .into_child()
+        .item(flex::item().width(720.0))
+        .ui();
+    // absorb taps inside the card so they do not reach the backdrop
     ui.interact(interact::press());
-    let mut card = ui
-        .layout(flex::column().gap(sz::MD).align(Align::Stretch))
-        .pad(sz::XL);
+    let mut card = ui.layout(flex::column().gap(sz::MD).align(Align::Stretch)).pad(sz::XL);
     card.insert(Rectangle::new().background(color::BG).border(border(color::FG)));
-    (backdrop, body(&mut card))
+    (dismissed, card)
 }
 
-fn item_row<C: Context>(
-    list: &mut Ui<'_, C, blit::state::Open<UniformGrid>>,
-    key: usize,
+/// whether the row was clicked or held, and the row to fill after its thumbnail
+fn item_row<'a, C: Context>(
+    ui: Ui<'a, C>,
     divider: bool,
     thumb: Option<GrayPage>,
-    request: Option<ThumbRequest>,
+    need_thumb: bool,
     entry: &BrowseEntry,
-    body: impl FnOnce(&mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>),
-) -> (bool, bool) {
-    let mut cell = list
-        .child_in(Scope::ROOT, key)
-        .layout(flex::column().align(Align::Stretch));
-    let ev = {
-        let mut ui = cell.child().item(flex::item().grow());
-        let press = ui.interact(interact::press());
-        let held = ui.interact(LongPress::default()).is_some();
-        let mut row = ui
-            .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween))
-            .pad(Sides::x(sz::XS));
-        row.insert(Rectangle::new().background(color::BG));
-
-        {
-            let mut frame = row
-                .child()
-                .item(
-                    flex::item()
-                        .width(ROW_THUMB_W as f32 + sz::BORDER * 2.0)
-                        .height(ROW_THUMB_H as f32 + sz::BORDER * 2.0),
-                )
-                .layout(flex::column().align(Align::Stretch))
-                .pad(sz::BORDER);
-            if let Some(page) = thumb {
-                frame.insert(Rectangle::new().background(color::BG).border(border(color::FG)));
-                frame.child().item(flex::item().grow()).insert(page);
-            } else {
-                frame.insert(Rectangle::new().background(color::SURFACE).border(border(color::FG)));
-                let (glyph, col) = if entry.kind == EntryKind::Folder {
-                    (Glyph::Folder, color::FG)
-                } else {
-                    (Glyph::File, color::MUTED)
-                };
-                let mut inner = frame
-                    .child()
-                    .item(flex::item().grow())
-                    .layout(flex::column().align(Align::Center).justify(Justify::Center));
-                inner.child().insert(Icon::new(glyph, sz::ICON_MD, col));
-                if let Some(req) = request {
-                    inner.insert(req);
-                }
-            }
-        }
-
-        body(&mut row);
-        (press.clicked, held)
-    };
+) -> (bool, bool, blit::Container<'a, C, flex::Layout<f32>>) {
+    // the divider shows through the padding under the row
+    let mut cell = ui.layout(flex::column().align(Align::Stretch)).pad(Sides {
+        bottom: if divider { sz::RULE } else { 0.0 },
+        ..Sides::all(0.0)
+    });
     if divider {
-        cell.child()
-            .item(flex::item().height(sz::RULE))
-            .insert(Rectangle::new().background(color::RULE));
+        cell.insert(Rectangle::new().background(color::RULE));
     }
-    ev
+    let mut ui = cell.into_child().item(flex::item().grow()).ui();
+    let press = ui.interact(interact::press());
+    let held = ui.interact(LongPress::default()).is_some();
+    let mut row = ui
+        .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween))
+        .pad(Sides::x(sz::XS));
+    row.insert(Rectangle::new().background(color::BG));
+    {
+        let mut frame = row
+            .child()
+            .item(
+                flex::item()
+                    .width(ROW_THUMB_W as f32 + sz::BORDER * 2.0)
+                    .height(ROW_THUMB_H as f32 + sz::BORDER * 2.0),
+            )
+            .layout(flex::column().align(Align::Stretch))
+            .pad(sz::BORDER);
+        if let Some(page) = thumb {
+            frame.insert(Rectangle::new().background(color::BG).border(border(color::FG)));
+            frame.child().item(flex::item().grow()).insert(page);
+        } else {
+            frame.insert(Rectangle::new().background(color::SURFACE).border(border(color::FG)));
+            let (glyph, col) = if entry.kind == EntryKind::Folder {
+                (Glyph::Folder, color::FG)
+            } else {
+                (Glyph::File, color::MUTED)
+            };
+            let mut slot = frame.child().item(flex::item().grow()).ui();
+            if need_thumb {
+                let entry = entry.clone();
+                slot.paint(move |cx, area| {
+                    let cache_dir = cx.context_mut().settings().cache_dir.clone();
+                    cx.context_mut().submit_image(DecodeJob::CoverThumb {
+                        entry: entry.clone(),
+                        w: (area.width.floor() as u32).max(1),
+                        h: (area.height.floor() as u32).max(1),
+                        small: true,
+                        cache_dir,
+                    });
+                });
+            }
+            let mut inner = slot.layout(flex::column().align(Align::Center).justify(Justify::Center));
+            inner.child().insert(Icon::new(glyph, sz::ICON_MD, col));
+        }
+    }
+    (press.clicked, held, row)
 }
 
 fn grid_tile<C: Context>(
-    grid: &mut Ui<'_, C, blit::state::Open<UniformGrid>>,
-    key: usize,
+    mut ui: Ui<'_, C>,
     thumb: Option<GrayPage>,
-    request: Option<ThumbRequest>,
+    need_thumb: bool,
     entry: &BrowseEntry,
     progress: Option<BookProgress>,
 ) -> (bool, bool) {
     let icon = (entry.kind == EntryKind::Folder).then_some(Glyph::Folder);
-    let mut ui = grid.child_in(Scope::ROOT, key);
     let press = ui.interact(interact::press());
     let held = ui.interact(LongPress::default()).is_some();
     let badge = progress.map(|p| {
@@ -995,8 +959,8 @@ fn grid_tile<C: Context>(
     let mut frame = ui.layout(flex::column().align(Align::Stretch)).pad(sz::BORDER);
 
     if let Some(page) = thumb {
-        frame.insert(Rectangle::new().background(color::BG).border(Border::solid(sz::BORDER, color::FG)));
-        let mut body = frame.child().item(flex::item().grow());
+        frame.insert(Rectangle::new().background(color::BG).border(Border::new(sz::BORDER, color::FG)));
+        let mut body = frame.child().item(flex::item().grow()).ui();
         body.insert(page);
         if let Some(b) = badge {
             body.insert(b);
@@ -1005,11 +969,23 @@ fn grid_tile<C: Context>(
         frame.insert(
             Rectangle::new()
                 .background(color::SURFACE)
-                .border(Border::solid(sz::BORDER, color::FG)),
+                .border(Border::new(sz::BORDER, color::FG)),
         );
-        let mut inner = frame
-            .child()
-            .item(flex::item().grow())
+        let mut slot = frame.child().item(flex::item().grow()).ui();
+        if need_thumb {
+            let entry = entry.clone();
+            slot.paint(move |cx, area| {
+                let cache_dir = cx.context_mut().settings().cache_dir.clone();
+                cx.context_mut().submit_image(DecodeJob::CoverThumb {
+                    entry: entry.clone(),
+                    w: (area.width.floor() as u32).max(1),
+                    h: (area.height.floor() as u32).max(1),
+                    small: false,
+                    cache_dir,
+                });
+            });
+        }
+        let mut inner = slot
             .layout(
                 flex::column()
                     .gap(sz::MD)
@@ -1038,44 +1014,11 @@ fn grid_tile<C: Context>(
                     .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
             );
         }
-        if let Some(req) = request {
-            inner.insert(req);
-        }
         if let Some(b) = badge {
             inner.insert(b);
         }
     }
     (press.clicked, held)
-}
-
-struct ThumbRequest {
-    worker: &'static DecodeWorker,
-    entry: BrowseEntry,
-    small: bool,
-}
-
-impl<C: Context> Widget<C, state::Insert> for ThumbRequest {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, C, state::Insert>) {
-        let entry = std::cell::Cell::new(Some(self.entry));
-        ui.paint(move |cx, area| {
-            let Some(entry) = entry.take() else { return };
-            let w = (area.width.floor() as u32).max(1);
-            let h = (area.height.floor() as u32).max(1);
-            let cache_dir = cx.context_mut().settings().cache_dir.clone();
-            self.worker.submit(
-                DecodeJob::CoverThumb {
-                    entry,
-                    w,
-                    h,
-                    small: self.small,
-                    cache_dir,
-                },
-                false,
-            );
-        });
-    }
 }
 
 struct Age(u64, u64);

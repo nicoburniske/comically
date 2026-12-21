@@ -1,4 +1,4 @@
-use blit::{state, AnimationOptions, Easing, Tween, Widget};
+use blit::{Content, Easing, Tween};
 use blit_tui::{
     cell::Cell,
     color::Color,
@@ -22,25 +22,19 @@ impl SplashScreen {
             image: Rc::new(image),
         })
     }
-}
 
-impl Widget<TuiContext> for &mut SplashScreen {
-    type Response = bool;
-
-    fn build(self, mut ui: Ui<'_>) -> bool {
+    pub fn build(&self, ui: Ui<'_>) -> bool {
         if ui.timer(Duration::from_millis(2500)).fired() {
             return true;
         }
-        let brightness = ui.animate(
-            1.0,
-            Tween::new(0.4, Easing::LINEAR),
-            AnimationOptions::new().initial(0.2),
-        );
-        let title_progress = ui.animate(
-            1.0,
-            Tween::new(1.0, Easing::LINEAR),
-            AnimationOptions::new().initial(0.0),
-        );
+        let brightness = ui
+            .animate(1.0, Tween::new(0.4, Easing::LINEAR))
+            .initial(0.2)
+            .value();
+        let title_progress = ui
+            .animate(1.0, Tween::new(1.0, Easing::LINEAR))
+            .initial(0.0)
+            .value();
         let mut root = ui.layout(());
         root.insert(SplashImage {
             image: self.image.clone(),
@@ -49,13 +43,14 @@ impl Widget<TuiContext> for &mut SplashScreen {
         if title_progress >= 1.0 {
             let root_id = root.id();
             let mut title = root
+                .child()
                 .place(
                     root_id,
                     absolute::place()
                         .target_anchor(Anchor::Center)
                         .child_anchor(Anchor::Center)
-                        .width(absolute::Sizing::fixed(72))
-                        .height(absolute::Sizing::fixed(7)),
+                        .width(72)
+                        .height(7),
                 )
                 .layout(());
             title.insert(
@@ -65,14 +60,8 @@ impl Widget<TuiContext> for &mut SplashScreen {
             );
             let title_id = title.id();
             title
-                .place(
-                    title_id,
-                    absolute::place()
-                        .x(1)
-                        .y(1)
-                        .width(absolute::Sizing::fixed(70))
-                        .height(absolute::Sizing::fixed(5)),
-                )
+                .child()
+                .place(title_id, absolute::place().x(1).y(1).width(70).height(5))
                 .insert(
                     Text::new(TITLE)
                         .color(Color::MAGENTA)
@@ -88,10 +77,8 @@ struct SplashImage {
     brightness: f32,
 }
 
-impl Widget<TuiContext, state::Insert> for SplashImage {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, state::Insert>) {
+impl Content<TuiContext> for SplashImage {
+    fn insert(self, ui: &mut Ui<'_>) {
         ui.paint(move |cx, area| {
             let context = cx.context_mut();
             let cell = context.renderer.cell_size();

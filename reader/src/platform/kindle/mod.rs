@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blit::{FrameInfo, LogicalRect, LogicalSize, Paint, Tree, Ui, input::Input};
+use blit::{LogicalRect, LogicalSize, Paint, Slop, Tree, Ui, input::Input};
 use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
 
 use self::{
@@ -20,6 +20,7 @@ use super::{Context, Settings};
 use crate::{
     Cli,
     app::App,
+    comic::DecodeWorker,
     font::FontdueText,
     pixel::{Gray8, GrayPage, paint_gray_page},
 };
@@ -70,6 +71,7 @@ struct BatteryCache {
 
 struct KindleContext {
     renderer: Renderer<DirectBuffer, Scanline>,
+    worker: &'static DecodeWorker,
     brightness: u8,
     auto_brightness: Option<bool>,
     warmth: u8,
@@ -91,11 +93,6 @@ impl blit::HasFrameStore for KindleContext {
     fn store_mut(&mut self) -> blit::FrameStoreMut<'_> {
         self.renderer.store_mut()
     }
-}
-
-impl blit_widget::Context for KindleContext {
-    const SLOP: f32 = 24.0;
-    const MOUSE_SLOP: f32 = 4.0;
 }
 
 impl blit_gui::Context for KindleContext {
@@ -198,6 +195,10 @@ impl Context for KindleContext {
         &mut self.settings
     }
 
+    fn worker(&self) -> &DecodeWorker {
+        self.worker
+    }
+
     fn request_full_flash(&mut self) {
         self.full_flash = true;
     }
@@ -264,8 +265,14 @@ pub fn run(cli: Cli) -> Result<(), String> {
     let renderer = Renderer::new(direct_fb, Box::new(text), config).strategy(Scanline::default());
     let settings = Settings::load(cli.comics_dir, cli.state_file.as_deref());
     let initial_dir = settings.dir.clone();
+    let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    if wake_fd < 0 {
+        return Err(format!("eventfd failed: {}", std::io::Error::last_os_error()));
+    }
+    let worker = DecodeWorker::spawn((info.width, info.height), move || wake_eventfd(wake_fd));
     let mut cx = KindleContext {
         renderer,
+        worker,
         brightness: lipc_get_u8("com.lab126.powerd", "flIntensity").unwrap_or(12),
         auto_brightness: lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0),
         warmth: lipc_get_u8("com.lab126.powerd", "currentAmberLevel").unwrap_or(0),
@@ -274,12 +281,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
         full_flash: true,
         should_quit: false,
     };
-    let mut tree = Tree::default();
 
-    let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-    if wake_fd < 0 {
-        return Err(format!("eventfd failed: {}", std::io::Error::last_os_error()));
-    }
     let (power_tx, power_rx) = mpsc::channel();
     std::thread::spawn(move || {
         loop {
@@ -305,9 +307,10 @@ pub fn run(cli: Cli) -> Result<(), String> {
             }
         }
     });
-    let mut app = App::new(initial_dir, (info.width, info.height), move || wake_eventfd(wake_fd));
-    app.resume_if_needed(&cx.settings);
-    let screen = LogicalSize::new(info.width as f32, info.height as f32);
+    let mut app = App::new(initial_dir);
+    app.resume_if_needed(&cx.settings, cx.worker);
+    let mut tree = Tree::new(LogicalSize::new(info.width as f32, info.height as f32));
+    tree.set_slop(Slop::new().touch(24.0).mouse(4.0));
 
     // wipe any leftover kindle or kual framebuffer content before the first frame
     {
@@ -363,24 +366,24 @@ pub fn run(cli: Cli) -> Result<(), String> {
         }
 
         if !sleeping {
-            app.drain_decoded();
+            app.drain_decoded(cx.worker);
             let mut prev_dark = cx.settings.dark_mode;
             cx.renderer.reset_frame();
             tree.build(
                 &mut cx,
-                FrameInfo::new(screen),
                 start.elapsed(),
                 pending_input,
                 |ui: Ui<'_, KindleContext>| app.build(ui),
             );
             tree.layout(&mut cx);
 
-            while (tree.has_pending_redraw() || cx.settings.dark_mode != prev_dark) && !cx.should_quit {
+            while (tree.next_wake().is_some_and(|wake| wake <= start.elapsed()) || cx.settings.dark_mode != prev_dark)
+                && !cx.should_quit
+            {
                 prev_dark = cx.settings.dark_mode;
                 cx.renderer.reset_frame();
                 tree.build(
                     &mut cx,
-                    FrameInfo::new(screen),
                     start.elapsed(),
                     Input::None,
                     |ui: Ui<'_, KindleContext>| app.build(ui),
@@ -437,7 +440,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
             let timeout_ms = if sleeping {
                 -1
             } else {
-                tree.next_timer_deadline().map_or(-1, |deadline| {
+                tree.next_wake().map_or(-1, |deadline| {
                     deadline
                         .saturating_sub(start.elapsed())
                         .as_millis()

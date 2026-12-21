@@ -31,7 +31,7 @@ impl ErrorInfo {
         Self::error("error", error.to_string(), None)
     }
 
-    pub fn show(&self, ui: Ui<'_>) {
+    pub fn build(&self, ui: Ui<'_>) {
         let mut center = ui
             .layout(
                 flex::column()

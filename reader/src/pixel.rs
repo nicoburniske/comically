@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use blit::{Fit, LogicalRect, Paint, Size, Ui, Widget, state};
+use blit::{Content, Fit, LogicalRect, Paint, Size, Ui};
 use blit_cpu::{Pixel, PixelBuffer, PremultipliedRgbaColor, Renderer, Scanline};
 use blit_gui::{
     color::Color,
@@ -128,15 +128,12 @@ impl Compare for GrayPage {
     }
 }
 
-impl<C> Widget<C, state::Insert> for GrayPage
+impl<C> Content<C> for GrayPage
 where
     C: Paint<Self, Scalar = f32>,
 {
-    type Response = ();
-
-    fn build(self, mut ui: Ui<'_, C, state::Insert>) {
-        let size = Size::new(self.width as f32, self.height as f32);
-        ui.measure(move |_, constraints| Fit::new(Size::ZERO, constraints.constrain(size)));
+    fn insert(self, ui: &mut Ui<'_, C>) {
+        ui.fit(Fit::loose(Size::new(self.width as f32, self.height as f32)));
         ui.paint(move |cx, area| cx.context_mut().paint(area, &self));
     }
 }

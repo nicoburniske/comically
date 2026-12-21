@@ -114,8 +114,9 @@ impl Splash {
             root.child().insert(p.clone());
         }
 
-        if tick >= u64::from(REVEAL_STEPS) + 2 {
+        if tick >= u32::from(REVEAL_STEPS) + 2 {
             let mut frame = root
+                .child()
                 .place(
                     Id::ROOT,
                     absolute::place()
@@ -127,7 +128,7 @@ impl Splash {
             frame.insert(
                 Rectangle::new()
                     .background(color::BG)
-                    .border(Border::solid(sz::RULE_STRONG, color::FG)),
+                    .border(Border::new(sz::RULE_STRONG, color::FG)),
             );
             let mut inner = frame
                 .child()
@@ -136,7 +137,7 @@ impl Splash {
             inner.insert(
                 Rectangle::new()
                     .background(color::BG)
-                    .border(Border::solid(sz::RULE, color::FG)),
+                    .border(Border::new(sz::RULE, color::FG)),
             );
             inner.child().insert(
                 Text::new("COMICALLY")

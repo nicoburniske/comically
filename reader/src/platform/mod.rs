@@ -18,13 +18,15 @@ use blit_gui::{path::FramePath, rectangle::FrameRectangle, text::FrameText};
 pub use self::kindle::run;
 #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
 pub use self::sim::run;
-use crate::pixel::GrayPage;
+use crate::{
+    comic::{DecodeJob, DecodeWorker},
+    pixel::GrayPage,
+};
 
 /// single platform context trait implemented directly by kindle, sim, or test contexts
 pub trait Context:
     blit::Context<Scalar = f32>
     + blit::HasFrameStore
-    + blit_widget::Context
     + blit_gui::Context
     + Paint<FrameRectangle>
     + Paint<FrameText>
@@ -39,6 +41,10 @@ pub trait Context:
     fn set_warmth(&mut self, value: u8);
     fn battery(&self) -> Option<(u8, bool)>;
     fn settings(&mut self) -> &mut Settings;
+    fn worker(&self) -> &DecodeWorker;
+    fn submit_image(&self, job: DecodeJob) {
+        self.worker().submit(job, false);
+    }
     fn request_full_flash(&mut self) {}
     fn quit(&mut self);
 }

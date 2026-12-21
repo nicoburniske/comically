@@ -1,10 +1,10 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     path::PathBuf,
     time::Duration,
 };
 
-use blit::{Scope, Sides, Ui};
+use blit::{Constraints, Scope, Sides, Ui};
 use blit_gui::{
     rectangle::Rectangle,
     style::Border,
@@ -19,12 +19,12 @@ use blit_widget::{
 use super::{
     icons::{Glyph, Icon},
     theme::{border, color, sz, text_bold},
-    widgets::{Button, LongPress, Scrub, SliderTrack, Swipe, UniformGrid, scrub_ratio},
+    widgets::{Button, LongPress, Scrub, SliderTrack, UniformGrid, scrub_ratio},
 };
 use crate::{
     comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, PageOpts, PageSource},
     pixel::GrayPage,
-    platform::{BookProgress, Context, Settings},
+    platform::{BookProgress, Context},
 };
 
 const PAGE_CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -46,11 +46,10 @@ pub struct Reader {
     pub zoomed: Option<GrayPage>,
     pub hud_open: bool,
     pub turns_since_flash: u32,
-    pub worker: &'static DecodeWorker,
 }
 
 impl Reader {
-    pub fn open(entry: &BrowseEntry, start_page: usize, worker: &'static DecodeWorker) -> Result<Self, String> {
+    pub fn open(entry: &BrowseEntry, start_page: usize) -> Result<Self, String> {
         let source = PageSource::open(entry).map_err(|e| format!("failed to open {}: {e}", entry.title))?;
         let total_pages = source.len();
         let page_index = start_page.min(total_pages.saturating_sub(1));
@@ -68,7 +67,6 @@ impl Reader {
             zoomed: None,
             hud_open: false,
             turns_since_flash: 0,
-            worker,
         })
     }
 
@@ -80,8 +78,8 @@ impl Reader {
         }
     }
 
-    fn prefetch_neighbors(&mut self) {
-        self.worker.clear_queue();
+    fn prefetch_neighbors(&mut self, worker: &DecodeWorker) {
+        worker.clear_queue();
         for delta in [1isize, 2, -1] {
             let Some(idx) = self.page_index.checked_add_signed(delta) else {
                 continue;
@@ -89,7 +87,7 @@ impl Reader {
             if idx >= self.total_pages || self.pages.try_get_or_insert(idx, |_| None).is_some() {
                 continue;
             }
-            self.worker.submit(
+            worker.submit(
                 DecodeJob::Page {
                     path: self.path.clone(),
                     source: self.source.clone(),
@@ -101,12 +99,12 @@ impl Reader {
         }
     }
 
-    fn go_to_page(&mut self, target: usize, settings: &mut Settings) -> bool {
+    fn go_to_page<C: Context>(&mut self, target: usize, cx: &mut C) -> bool {
         if target == self.page_index {
             return false;
         }
         let Some((page, _)) = self.pages.try_get_or_insert(target, |idx| {
-            self.worker
+            cx.worker()
                 .decode_page_sync(&self.source, idx, self.opts, None)
                 .ok()
                 .map(|p| (idx, p))
@@ -116,13 +114,18 @@ impl Reader {
         self.current = Some(page.clone());
         self.pages.trim_to_weight();
         self.page_index = target;
-        settings.progress.insert(self.path.clone(), self.progress());
-        self.prefetch_neighbors();
+        cx.settings().progress.insert(self.path.clone(), self.progress());
+        self.prefetch_neighbors(cx.worker());
         true
     }
 
-    pub fn build<C: Context>(&mut self, mut ui: Ui<'_, C>, state: &mut super::State, browse: &super::browse::Browse) -> bool {
-        let (swipe, vswipe) = ui.interact(Swipe);
+    pub fn build<C: Context>(
+        &mut self,
+        mut ui: Ui<'_, C>,
+        state: &mut super::State,
+        browse: &super::browse::Browse,
+        (swipe, vswipe): (i8, i8),
+    ) -> bool {
         let screen = ui.screen();
         let (rtl, flash_interval, panel_zoom_ms, opts) = {
             let s = ui.context_mut().settings();
@@ -141,14 +144,18 @@ impl Reader {
         };
         if self.current.is_none() || self.opts != opts {
             self.opts = opts;
-            self.worker.clear_queue();
+            ui.context_mut().worker().clear_queue();
             self.pages = DeferredCache::new(PageWeight, PAGE_CACHE_BYTES);
             self.zoomed = None;
-            if let Ok(page) = self.worker.decode_page_sync(&self.source, self.page_index, opts, None) {
+            if let Ok(page) = ui
+                .context_mut()
+                .worker()
+                .decode_page_sync(&self.source, self.page_index, opts, None)
+            {
                 self.current = Some(page.clone());
                 self.pages.get_or_insert(self.page_index, |k| (k, page));
             }
-            self.prefetch_neighbors();
+            self.prefetch_neighbors(ui.context_mut().worker());
         }
 
         if let Some(grid) = self.grid.as_mut() {
@@ -156,26 +163,6 @@ impl Reader {
             let sheet = grid.sheet.min(total_sheets - 1);
             let start = sheet * GRID_PAGES;
             let end = (start + GRID_PAGES).min(self.total_pages);
-
-            let (sw, sh) = self.worker.screen();
-            let tw = ((sw.saturating_sub(120)) / GRID_COLS as u32).clamp(120, 380);
-            let th = (((sh * 62 / 100).saturating_sub(320)) / GRID_ROWS as u32).clamp(140, 400);
-            for idx in start..end {
-                if grid.thumbs.contains_key(&idx) {
-                    continue;
-                }
-                grid.thumbs.insert(idx, None);
-                self.worker.submit(
-                    DecodeJob::GridThumb {
-                        path: self.path.clone(),
-                        source: self.source.clone(),
-                        index: idx,
-                        w: tw,
-                        h: th,
-                    },
-                    false,
-                );
-            }
 
             let mut close_grid = false;
             let mut next_sheet = None;
@@ -194,7 +181,8 @@ impl Reader {
             {
                 let mut drawer = backdrop
                     .child()
-                    .item(flex::item().height((screen.height * 0.62).round()));
+                    .item(flex::item().height((screen.height * 0.62).round()))
+                    .ui();
                 // absorb taps inside drawer so they do not fall through to backdrop
                 drawer.interact(interact::press());
                 let mut outer = drawer.layout(flex::column().align(Align::Stretch));
@@ -228,20 +216,39 @@ impl Reader {
                     });
                     for idx in start..end {
                         let is_current = idx == self.page_index;
-                        let thumb = grid.thumbs.get(&idx).and_then(Clone::clone);
-                        let mut cell = tiles.child_in(Scope::ROOT, idx);
+                        let (thumb, need_thumb) = match grid.thumbs.entry(idx) {
+                            Entry::Occupied(e) => (e.get().clone(), false),
+                            Entry::Vacant(e) => {
+                                e.insert(None);
+                                (None, true)
+                            }
+                        };
+                        let mut cell = tiles.child().key(Scope::ROOT, idx).ui();
                         let cell_press = cell.interact(interact::press());
                         let bw = if is_current { 6.0 } else { sz::BORDER };
                         let mut frame = cell.layout(flex::column().align(Align::Stretch)).pad(bw);
                         frame.insert(
                             Rectangle::new()
                                 .background(if thumb.is_some() { color::BG } else { color::SURFACE })
-                                .border(Border::solid(bw, color::FG)),
+                                .border(Border::new(bw, color::FG)),
                         );
-                        if let Some(t) = thumb {
-                            frame.child().item(flex::item().grow()).insert(t);
-                        } else {
-                            frame.child().item(flex::item().grow()).insert(());
+                        {
+                            let mut slot = frame.child().item(flex::item().grow()).ui();
+                            if let Some(t) = thumb {
+                                slot.insert(t);
+                            } else if need_thumb {
+                                let path = self.path.clone();
+                                let source = self.source.clone();
+                                slot.paint(move |cx, area| {
+                                    cx.context_mut().submit_image(DecodeJob::GridThumb {
+                                        path: path.clone(),
+                                        source: source.clone(),
+                                        index: idx,
+                                        w: (area.width.floor() as u32).max(1),
+                                        h: (area.height.floor() as u32).max(1),
+                                    });
+                                });
+                            }
                         }
                         let (lbg, lfg) = if is_current ^ cell_press.active {
                             (color::FG, color::BG)
@@ -284,7 +291,7 @@ impl Reader {
                         .item(flex::item().height(sz::RULE))
                         .insert(Rectangle::new().background(color::RULE));
 
-                    if let Some(s) = scrub_bar(&mut fcol, max_sheet, sheet, &mut grid.scrub)
+                    if let Some(s) = scrub_bar(fcol.child().ui(), max_sheet, sheet, &mut grid.scrub)
                         && s != sheet
                     {
                         next_sheet = Some(s);
@@ -295,12 +302,12 @@ impl Reader {
                     let mut footer = fcol
                         .child()
                         .layout(flex::row().gap(sz::MD).align(Align::Center).justify(Justify::SpaceBetween));
-                    if footer.child().build(
-                        Button::new()
-                            .label("PREV")
-                            .icon(Glyph::ChevronLeft)
-                            .enabled(sheet > 0),
-                    ) {
+                    if Button::new()
+                        .label("PREV")
+                        .icon(Glyph::ChevronLeft)
+                        .enabled(sheet > 0)
+                        .build(footer.child().ui())
+                    {
                         next_sheet = Some(sheet - 1);
                     }
                     footer.child().insert(
@@ -313,13 +320,13 @@ impl Reader {
                         .style(text_bold(sz::TEXT_MD, color::FG))
                         .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
                     );
-                    if footer.child().build(
-                        Button::new()
-                            .label("NEXT")
-                            .icon(Glyph::ChevronRight)
-                            .icon_after(true)
-                            .enabled(sheet + 1 < total_sheets),
-                    ) {
+                    if Button::new()
+                        .label("NEXT")
+                        .icon(Glyph::ChevronRight)
+                        .icon_after(true)
+                        .enabled(sheet + 1 < total_sheets)
+                        .build(footer.child().ui())
+                    {
                         next_sheet = Some(sheet + 1);
                     }
                 }
@@ -335,17 +342,17 @@ impl Reader {
 
             if picked_page.is_some() || close_grid {
                 self.grid = None;
-                self.worker.clear_queue();
+                backdrop.context_mut().worker().clear_queue();
                 if let Some(idx) = picked_page
-                    && self.go_to_page(idx, backdrop.context_mut().settings())
+                    && self.go_to_page(idx, backdrop.context_mut())
                 {
                     self.turns_since_flash = 0;
                 } else {
-                    self.prefetch_neighbors();
+                    self.prefetch_neighbors(backdrop.context_mut().worker());
                 }
                 backdrop.context_mut().request_full_flash();
             } else if let Some(next) = next_sheet {
-                self.worker.clear_queue();
+                backdrop.context_mut().worker().clear_queue();
                 if let Some(grid) = &mut self.grid {
                     grid.thumbs.retain(|_, v| v.is_some());
                     grid.sheet = next;
@@ -390,8 +397,9 @@ impl Reader {
             if in_page {
                 let u = ((pos.x - ox) / page.width.max(1) as f32).clamp(0.0, 1.0);
                 let v = ((pos.y - oy) / page.height.max(1) as f32).clamp(0.0, 1.0);
-                if let Ok(panel) = self
-                    .worker
+                if let Ok(panel) = ui
+                    .context_mut()
+                    .worker()
                     .decode_page_sync(&self.source, self.page_index, opts, Some((u, v)))
                 {
                     self.zoomed = Some(panel);
@@ -446,7 +454,7 @@ impl Reader {
         if self.hud_open {
             // top bar flush to top edge
             {
-                let mut top = ui.child().item(flex::item().height(122.0));
+                let mut top = ui.child().item(flex::item().height(122.0)).ui();
                 top.interact(interact::press());
                 let mut outer = top.layout(flex::column().align(Align::Stretch));
                 outer.insert(Rectangle::new().background(color::BG));
@@ -456,7 +464,7 @@ impl Reader {
                         .item(flex::item().grow())
                         .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween))
                         .pad(Sides::xy(sz::LG, sz::MD));
-                    if bar.child().build(Button::new().label("LIBRARY").icon(Glyph::Back)) {
+                    if Button::new().label("LIBRARY").icon(Glyph::Back).build(bar.child().ui()) {
                         close_book = true;
                     }
 
@@ -471,7 +479,7 @@ impl Reader {
                             ),
                     );
 
-                    if bar.child().build(Button::new().icon(Glyph::Refresh)) {
+                    if Button::new().icon(Glyph::Refresh).build(bar.child().ui()) {
                         force_flash = true;
                     }
                 }
@@ -484,7 +492,7 @@ impl Reader {
             // bottom bar flush to bottom edge with draggable page scrubber
             let max_idx = self.total_pages.saturating_sub(1);
             {
-                let mut bottom = ui.child();
+                let mut bottom = ui.child().ui();
                 bottom.interact(interact::press());
                 let mut outer = bottom.layout(flex::column().align(Align::Stretch));
                 outer.insert(Rectangle::new().background(color::BG));
@@ -499,7 +507,7 @@ impl Reader {
                     .pad(Sides::xy(sz::LG, sz::MD));
 
                 // draggable page scrubber previews smoothly while dragging and decodes on release
-                if let Some(idx) = scrub_bar(&mut col, max_idx, self.page_index, &mut self.scrub_preview) {
+                if let Some(idx) = scrub_bar(col.child().ui(), max_idx, self.page_index, &mut self.scrub_preview) {
                     target_page = Some(idx);
                 }
                 let shown_idx = self.scrub_preview.unwrap_or(self.page_index);
@@ -511,17 +519,15 @@ impl Reader {
                         .align(Align::Center)
                         .justify(Justify::SpaceBetween),
                 );
-                if bar.child().build(Button::new().label("-10")) {
+                if Button::new().label("-10").build(bar.child().ui()) {
                     step = -10;
                 }
-                if bar.child().build(Button::new().icon(Glyph::ChevronLeft)) {
+                if Button::new().icon(Glyph::ChevronLeft).build(bar.child().ui()) {
                     step = -1;
                 }
                 {
-                    let mut counter = bar
-                        .child()
-                        .hit(Sides::all(sz::HIT))
-                        .item(flex::item().grow().height(sz::BTN));
+                    let mut counter = bar.child().item(flex::item().grow().height(sz::BTN)).ui();
+                    counter.hit(Sides::all(sz::HIT));
                     let counter_press = counter.interact(interact::press());
                     let (cbg, cfg) = if counter_press.active {
                         (color::FG, color::BG)
@@ -541,14 +547,14 @@ impl Reader {
                         open_grid = true;
                     }
                 }
-                if bar.child().build(Button::new().icon(Glyph::ChevronRight)) {
+                if Button::new().icon(Glyph::ChevronRight).build(bar.child().ui()) {
                     step = 1;
                 }
-                if bar.child().build(Button::new().label("+10")) {
+                if Button::new().label("+10").build(bar.child().ui()) {
                     step = 10;
                 }
                 let dir_label = if rtl { "RTL" } else { "LTR" };
-                if bar.child().build(Button::new().label(dir_label).inverted(rtl)) {
+                if Button::new().label(dir_label).inverted(rtl).build(bar.child().ui()) {
                     bar.context_mut().settings().rtl = !rtl;
                 }
             }
@@ -561,7 +567,7 @@ impl Reader {
         if open_grid {
             self.hud_open = false;
             self.scrub_preview = None;
-            self.worker.clear_queue();
+            ui.context_mut().worker().clear_queue();
             self.grid = Some(PageGrid {
                 sheet: self.page_index / GRID_PAGES,
                 scrub: None,
@@ -616,7 +622,7 @@ impl Reader {
             })
         });
         if let Some(target) = target
-            && self.go_to_page(target, ui.context_mut().settings())
+            && self.go_to_page(target, ui.context_mut())
         {
             self.turns_since_flash += 1;
             if let Some(interval) = flash_interval
@@ -645,7 +651,7 @@ impl Scale<usize, GrayPage> for PageWeight {
 }
 
 fn scrub_bar<C: Context>(
-    col: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
+    mut ui: Ui<'_, C>,
     max_idx: usize,
     current: usize,
     preview: &mut Option<usize>,
@@ -656,17 +662,14 @@ fn scrub_bar<C: Context>(
     } else {
         shown as f32 / max_idx as f32
     };
-    let (resp, pos) = {
-        let mut scrub_ui = col.child().hit(Sides::all(sz::HIT_SM)).item(flex::item().height(sz::BTN));
-        let resp = scrub_ui.interact(Scrub);
-        let pos = resp.x.and_then(|x| Some(scrub_ratio(x, scrub_ui.area()?)));
-        scrub_ui.insert(SliderTrack {
-            ratio,
-            ticks: 8,
-            dragging: resp.active,
-        });
-        (resp, pos)
-    };
+    ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::BTN));
+    let resp = ui.interact(Scrub);
+    let pos = resp.x.and_then(|x| Some(scrub_ratio(x, ui.area()?)));
+    ui.insert(SliderTrack {
+        ratio,
+        ticks: 8,
+        dragging: resp.active,
+    });
     if let Some(r) = pos {
         let idx = (r * max_idx as f32).round() as usize;
         if resp.released {

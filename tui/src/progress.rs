@@ -43,23 +43,19 @@ impl ProgressState {
         }
     }
 
-    pub fn show(&mut self, ui: Ui<'_>, output: &Path) {
+    pub fn build(&mut self, ui: Ui<'_>, output: &Path) {
         let mut column = ui.layout(flex::column().align(Align::Stretch)).pad(1);
         column.insert(panel(""));
         if self.comics.is_empty() {
-            column
-                .child()
-                .item(flex::item().grow())
-                .build(|mut ui: Ui<'_>| {
-                    ui.insert(Block::new().background(Color::DARK_GRAY));
-                    ui.insert(
-                        Text::new("no jobs yet").color(Color::WHITE).options(
-                            TextOptions::new()
-                                .horizontal_align(HorizontalAlign::Center)
-                                .vertical_align(VerticalAlign::Center),
-                        ),
-                    );
-                });
+            let mut ui = column.child().item(flex::item().grow()).ui();
+            ui.insert(Block::new().background(Color::DARK_GRAY));
+            ui.insert(
+                Text::new("no jobs yet").color(Color::WHITE).options(
+                    TextOptions::new()
+                        .horizontal_align(HorizontalAlign::Center)
+                        .vertical_align(VerticalAlign::Center),
+                ),
+            );
             return;
         }
         let (running, waiting) = self.counts();
@@ -70,12 +66,12 @@ impl ProgressState {
         )));
         let mut rows = ScrollList::new(&mut self.scroll)
             .count(self.comics.len())
-            .begin(column.child().item(flex::item().grow()));
+            .begin(column.child().item(flex::item().grow()).ui());
         while let Some((index, ui)) = rows.next() {
             let comic = &self.comics[index];
             let mut row = ui.layout(flex::row().align(Align::Stretch).gap(1));
             row.child()
-                .item(flex::item().width(Sizing::percent(0.25)))
+                .item(flex::item().width(Sizing::Percent(0.25)))
                 .insert(Text::new(format_args!(
                     "{} · {}",
                     comic.path.file_stem().unwrap_or_default().to_string_lossy(),
@@ -85,57 +81,58 @@ impl ProgressState {
                         OutputFormat::Cbz => "CBZ",
                     }
                 )));
-            row.child()
-                .item(flex::item().width(Sizing::grow()))
-                .build(|ui: Ui<'_>| match &comic.status {
-                    Status::Waiting => gauge(ui, 0.0, format_args!("waiting"), Color::Reset),
-                    Status::Processing { total: 0, .. } => {
-                        gauge(ui, 0.0, format_args!("opening archive"), Color::MAGENTA)
-                    }
-                    Status::Processing { processed, total } => gauge(
-                        ui,
-                        *processed as f64 / (*total).max(1) as f64,
-                        format_args!("{processed}/{total} images"),
-                        Color::MAGENTA,
+            let ui = row.child().item(flex::item().width(Sizing::grow())).ui();
+            match &comic.status {
+                Status::Waiting => gauge(ui, 0.0, format_args!("waiting"), Color::Reset),
+                Status::Processing { total: 0, .. } => {
+                    gauge(ui, 0.0, format_args!("opening archive"), Color::MAGENTA)
+                }
+                Status::Processing { processed, total } => gauge(
+                    ui,
+                    *processed as f64 / (*total).max(1) as f64,
+                    format_args!("{processed}/{total} images"),
+                    Color::MAGENTA,
+                ),
+                Status::Packaging { packaged, total } => gauge(
+                    ui,
+                    *packaged as f64 / (*total).max(1) as f64,
+                    format_args!(
+                        "{} {packaged}/{total}",
+                        if packaged == total {
+                            "finalizing"
+                        } else {
+                            "packaging"
+                        }
                     ),
-                    Status::Packaging { packaged, total } => gauge(
-                        ui,
-                        *packaged as f64 / (*total).max(1) as f64,
-                        format_args!(
-                            "{} {packaged}/{total}",
-                            if packaged == total {
-                                "finalizing"
-                            } else {
-                                "packaging"
-                            }
-                        ),
-                        Color::YELLOW,
+                    Color::YELLOW,
+                ),
+                Status::Finished(Ok((processing, packaging, 0))) => gauge(
+                    ui,
+                    1.0,
+                    format_args!("{:.1}s", (*processing + *packaging).as_secs_f64()),
+                    Color::GREEN,
+                ),
+                Status::Finished(Ok((processing, packaging, damaged))) => gauge(
+                    ui,
+                    1.0,
+                    format_args!(
+                        "{:.1}s · skipped {damaged} damaged page{}",
+                        (*processing + *packaging).as_secs_f64(),
+                        if *damaged == 1 { "" } else { "s" }
                     ),
-                    Status::Finished(Ok((processing, packaging, 0))) => gauge(
-                        ui,
-                        1.0,
-                        format_args!("{:.1}s", (*processing + *packaging).as_secs_f64()),
-                        Color::GREEN,
-                    ),
-                    Status::Finished(Ok((processing, packaging, damaged))) => gauge(
-                        ui,
-                        1.0,
-                        format_args!(
-                            "{:.1}s · skipped {damaged} damaged page{}",
-                            (*processing + *packaging).as_secs_f64(),
-                            if *damaged == 1 { "" } else { "s" }
-                        ),
-                        Color::YELLOW,
-                    ),
-                    Status::Finished(Err(error)) => {
-                        gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)
-                    }
-                });
+                    Color::YELLOW,
+                ),
+                Status::Finished(Err(error)) => {
+                    gauge(ui, 1.0, format_args!("{error:#}"), Color::RED)
+                }
+            }
         }
-        rows.scrollbar(
-            |mut ui: Ui<'_>| ui.insert(Block::new().background(Color::Reset)),
-            |mut ui: Ui<'_>, _| ui.insert(Block::new().background(Color::DARK_GRAY)),
-        );
+        if let Some(mut bar) = rows.scrollbar() {
+            bar.track.insert(Block::new().background(Color::Reset));
+            bar.thumb()
+                .insert(Block::new().background(Color::DARK_GRAY));
+        }
+        drop(rows);
         column
             .child()
             .insert(Text::new(format_args!("output: {}", output.display())));

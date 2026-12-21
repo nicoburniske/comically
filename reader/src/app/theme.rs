@@ -50,5 +50,5 @@ pub fn text_bold(size: f32, color: Color) -> TextStyle<'static> {
 }
 
 pub fn border(color: Color) -> Border<'static> {
-    Border::solid(sz::BORDER, color)
+    Border::new(sz::BORDER, color)
 }

@@ -1,4 +1,4 @@
-use blit::{Sides, Ui};
+use blit::{Constraints, Sides, Ui};
 use blit_gui::{
     rectangle::Rectangle,
     text::{HorizontalAlign, Text, TextOptions, VerticalAlign},
@@ -33,7 +33,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
     }
 
     let mut backdrop = ui.layout(flex::column().align(Align::Stretch));
-    let mut shade = backdrop.child();
+    let mut shade = backdrop.child().ui();
     // absorb taps inside shade so they do not fall through to backdrop
     shade.interact(interact::press());
     let mut outer = shade.layout(flex::column().align(Align::Stretch));
@@ -83,20 +83,20 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
         // quick action tiles
         {
             let mut tiles = col.child().layout(flex::row().gap(sz::MD).align(Align::Stretch));
-            if action_tile(&mut tiles, Glyph::Moon, "DARK MODE", dark_mode) {
+            if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Moon, "DARK MODE", dark_mode) {
                 tiles.context_mut().settings().dark_mode = !dark_mode;
                 tiles.context_mut().request_full_flash();
             }
-            if action_tile(&mut tiles, Glyph::Settings, "SETTINGS", false) {
+            if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Settings, "SETTINGS", false) {
                 tiles.context_mut().request_full_flash();
                 state.controls_open = false;
                 state.overlay = super::Overlay::Settings;
             }
-            if action_tile(&mut tiles, Glyph::Refresh, "REFRESH", false) {
+            if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Refresh, "REFRESH", false) {
                 tiles.context_mut().request_full_flash();
                 state.controls_open = false;
             }
-            if action_tile(&mut tiles, Glyph::Power, "QUIT", false) {
+            if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Power, "QUIT", false) {
                 tiles.context_mut().quit();
             }
         }
@@ -124,11 +124,11 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
                 );
             }
             let mut row = section.child().layout(flex::row().gap(sz::SM).align(Align::Center));
-            if let Some(v) = slider(&mut row, brightness, 24) {
+            if let Some(v) = slider(row.child().item(flex::item().grow()).ui(), brightness, 24) {
                 row.context_mut().set_brightness(v);
             }
             if let Some(enabled) = auto_brightness
-                && row.child().build(Button::new().label("AUTO").inverted(enabled))
+                && Button::new().label("AUTO").inverted(enabled).build(row.child().ui())
             {
                 row.context_mut().set_auto_brightness(!enabled);
             }
@@ -156,9 +156,8 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
                         .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
                 );
             }
-            let mut row = section.child().layout(flex::row().gap(sz::SM).align(Align::Center));
-            if let Some(v) = slider(&mut row, warmth, 24) {
-                row.context_mut().set_warmth(v);
+            if let Some(v) = slider(section.child().ui(), warmth, 24) {
+                section.context_mut().set_warmth(v);
             }
         }
 
@@ -177,16 +176,8 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
         .insert(Rectangle::new().background(color::FG));
 }
 
-fn action_tile<C: Context>(
-    parent: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
-    glyph: Glyph,
-    label: &str,
-    active: bool,
-) -> bool {
-    let mut ui = parent
-        .child()
-        .hit(Sides::all(sz::HIT_SM))
-        .item(flex::item().grow().height(sz::TILE));
+fn action_tile<C: Context>(mut ui: Ui<'_, C>, glyph: Glyph, label: &str, active: bool) -> bool {
+    ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::TILE));
     let press = ui.interact(interact::press());
     let (bg, fg) = if active ^ press.active {
         (color::FG, color::BG)
@@ -206,20 +197,15 @@ fn action_tile<C: Context>(
     press.clicked
 }
 
-fn slider<C: Context>(
-    row: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
-    value: u8,
-    max: u8,
-) -> Option<u8> {
+fn slider<C: Context>(ui: Ui<'_, C>, value: u8, max: u8) -> Option<u8> {
     let mut updated = None;
-    if row.child().build(Button::new().label("-").kind(ButtonKind::Nudge)) {
+    let mut row = ui.layout(flex::row().gap(sz::SM).align(Align::Center));
+    if Button::new().label("-").kind(ButtonKind::Nudge).build(row.child().ui()) {
         updated = Some(value.saturating_sub(1));
     }
     let scrubbed = {
-        let mut scrub_ui = row
-            .child()
-            .hit(Sides::all(sz::HIT_SM))
-            .item(flex::item().grow().height(sz::BTN));
+        let mut scrub_ui = row.child().item(flex::item().grow().height(sz::BTN)).ui();
+        scrub_ui.hit(Sides::all(sz::HIT_SM));
         let resp = scrub_ui.interact(Scrub);
         let ratio = resp.x.and_then(|x| Some(scrub_ratio(x, scrub_ui.area()?)));
         scrub_ui.insert(SliderTrack {
@@ -232,7 +218,7 @@ fn slider<C: Context>(
     if let Some(r) = scrubbed {
         updated = Some((r * f32::from(max)).round() as u8);
     }
-    if row.child().build(Button::new().label("+").kind(ButtonKind::Nudge)) {
+    if Button::new().label("+").kind(ButtonKind::Nudge).build(row.child().ui()) {
         updated = Some(value.saturating_add(1).min(max));
     }
     updated

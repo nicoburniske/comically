@@ -5,7 +5,7 @@ use crate::settings;
 use crate::utils::{adjuster, button, control, panel, SelectedRow};
 use crate::Event;
 use anyhow::Context;
-use blit::{input::Key, Easing, Id, Tween};
+use blit::{input::Key, Id};
 use blit_tui::{
     color::Color,
     image::{ImageData, ImageFit, ImageFormat as PixelFormat, ImageHandle, ImagePixels},
@@ -189,7 +189,7 @@ impl ConfigState {
         Ok(state)
     }
 
-    pub fn show(&mut self, ui: Ui<'_>) -> bool {
+    pub fn build(&mut self, ui: Ui<'_>) -> bool {
         let blocked = self.modal.is_some();
         let count = self.files.iter().filter(|(_, selected)| *selected).count();
         let mut start = false;
@@ -198,7 +198,7 @@ impl ConfigState {
         {
             let mut files = main
                 .child()
-                .item(flex::item().width(Sizing::grow()))
+                .item(flex::item().width(Sizing::Percent(1.0 / 3.0)))
                 .layout(flex::column().align(Align::Stretch))
                 .pad(1);
             files.insert(panel("files"));
@@ -238,191 +238,172 @@ impl ConfigState {
                     .child()
                     .insert(Text::new("no comics found\n[r] refresh folder"));
             }
-            Scroll::new(&mut self.file_scroll)
-                .begin(files.child().item(flex::item().grow()))
-                .content(|ui| {
-                    let mut list = ui.layout(flex::column().align(Align::Stretch));
-                    for index in 0..self.files.len() {
-                        list.child().build(|mut ui: Ui<'_>| {
-                            let press = ui.interact(interact::press());
-                            // in visual mode a click extends the range instead of toggling
-                            if !blocked && press.clicked {
-                                self.selected = index;
-                                self.selected_field = None;
-                                if self.visual.is_none() {
-                                    self.files[index].1 = !self.files[index].1;
-                                }
-                            }
-                            let (file, checked) = &self.files[index];
-                            let selected = index == self.selected;
-                            if selected {
-                                ui.insert(SelectedRow);
-                            } else if self.visual.is_some_and(|anchor| {
-                                (anchor.min(self.selected)..=anchor.max(self.selected))
-                                    .contains(&index)
-                            }) {
-                                ui.insert(Block::new().background(Color::DARK_GRAY));
-                            }
-                            let color = if file.failed {
-                                Color::RED
-                            } else {
-                                Color::Reset
-                            };
-                            let check = if *checked { "[✓] " } else { "[ ] " };
-                            let mark = if file.failed { "✗ " } else { "" };
-                            let line = ui.scratch().fmt(format_args!("{check}{mark}{}", file.name));
-                            let spans = [
-                                Span::new(0..check.len()),
-                                Span::new(check.len()..line.len())
-                                    .style(SpanStyle::new().color(color)),
-                            ];
-                            ui.insert(RichText::new(&line, &spans).attributes(if selected {
-                                TextAttributes::INVERSE
-                            } else {
-                                TextAttributes::NONE
-                            }));
-                        });
+            let mut scroll = Scroll::new(&mut self.file_scroll)
+                .begin(files.child().item(flex::item().grow()).ui());
+            if let Some(mut bar) = scroll.scrollbar() {
+                bar.track.insert(Block::new().background(Color::Reset));
+                bar.thumb()
+                    .insert(Block::new().background(Color::DARK_GRAY));
+            }
+            let mut list = scroll
+                .content()
+                .layout(flex::column().align(Align::Stretch));
+            for index in 0..self.files.len() {
+                let mut ui = list.child().ui();
+                let press = ui.interact(interact::press());
+                // in visual mode a click extends the range instead of toggling
+                if !blocked && press.clicked {
+                    self.selected = index;
+                    self.selected_field = None;
+                    if self.visual.is_none() {
+                        self.files[index].1 = !self.files[index].1;
                     }
-                })
-                .scrollbar(
-                    |mut ui: Ui<'_>| ui.insert(Block::new().background(Color::Reset)),
-                    |mut ui: Ui<'_>, _| ui.insert(Block::new().background(Color::DARK_GRAY)),
-                );
-        }
-        let mut settings_scroll = std::mem::take(&mut self.settings_scroll);
-        main.child()
-            .item(flex::item().width(Sizing::grow()))
-            .build(|ui: Ui<'_>| {
-                let mut settings = ui.layout(flex::column().align(Align::Stretch)).pad(1);
-                settings.insert(panel("settings"));
-                let _ = Scroll::new(&mut settings_scroll)
-                    .begin(settings.child().item(flex::item().grow()))
-                    .content(|ui| {
-                        let mut column = ui.layout(flex::column().gap(1).align(Align::Stretch));
-                        for row in 0..3 {
-                            let mut controls = column
-                                .child()
-                                .item(flex::item().height(Sizing::fixed(4)))
-                                .layout(flex::row().gap(1).align(Align::Stretch));
-                            for index in row * 2..row * 2 + 2 {
-                                let (label, key, options) = SETTINGS[index];
-                                if key == 'i' && self.config.output_format == OutputFormat::Mobi {
-                                    continue;
-                                }
-                                let value = options[self.setting_selection(index)];
-                                if controls
-                                    .child_in(setting_keys, key as u32)
-                                    .item(flex::item().width(Sizing::grow()))
-                                    .build(|ui: Ui<'_>| {
-                                        control(
-                                            ui,
-                                            label,
-                                            key,
-                                            value,
-                                            self.modal.as_ref().is_some_and(|modal| {
-                                                modal.kind == ModalKind::Setting(index)
-                                            }),
-                                        )
-                                    })
-                                    && !blocked
-                                {
-                                    self.handle_key(Key::Character(key), false);
-                                }
-                            }
-                        }
-                        {
-                            let mut row = column
-                                .child()
-                                .item(flex::item().height(Sizing::fixed(4)))
-                                .layout(flex::row().gap(1).align(Align::Stretch));
-                            for field in [Field::Quality, Field::Brightness, Field::Gamma] {
-                                let selected = self.selected_field == Some(field);
-                                let delta = row
-                                    .child()
-                                    .item(flex::item().width(Sizing::grow()))
-                                    .build(|ui: Ui<'_>| match field {
-                                        Field::Quality => match self.config.image_format {
-                                            ImageFormat::Jpeg { quality }
-                                            | ImageFormat::WebP { quality } => adjuster(
-                                                ui,
-                                                "quality",
-                                                'u',
-                                                format_args!("{quality}"),
-                                                selected,
-                                            ),
-                                            ImageFormat::Png { compression } => adjuster(
-                                                ui,
-                                                "compression",
-                                                'u',
-                                                format_args!("{compression:?}"),
-                                                selected,
-                                            ),
-                                        },
-                                        Field::Brightness => adjuster(
-                                            ui,
-                                            "brightness",
-                                            'b',
-                                            format_args!("{}", self.config.brightness),
-                                            selected,
-                                        ),
-                                        Field::Gamma => adjuster(
-                                            ui,
-                                            "gamma",
-                                            'g',
-                                            format_args!("{:.2}", self.config.gamma),
-                                            selected,
-                                        ),
-                                    });
-                                if !blocked && delta != 0 {
-                                    self.selected_field = Some(field);
-                                    self.adjust(field, delta > 0, false);
-                                }
-                            }
-                        }
-                        if column.child().build(|ui: Ui<'_>| {
-                            control(
-                                ui,
-                                "device",
-                                'd',
-                                format_args!(
-                                    "{} ({}×{})",
-                                    self.config.device.name,
-                                    self.config.device.dimensions.0,
-                                    self.config.device.dimensions.1
-                                ),
-                                self.modal
-                                    .as_ref()
-                                    .is_some_and(|modal| modal.kind == ModalKind::Devices),
-                            )
-                        }) && !blocked
-                        {
-                            self.handle_key(Key::Character('d'), false);
-                        }
-                    });
-                if settings
-                    .child()
-                    .item(flex::item().height(Sizing::fixed(3)))
-                    .build(|ui: Ui<'_>| {
-                        button(
-                            ui,
-                            format_args!(
-                                "▶ process {count} comic{} [enter]",
-                                if count == 1 { "" } else { "s" }
-                            ),
-                            count > 0,
-                            Color::GREEN,
-                        )
-                    })
-                    && !blocked
-                {
-                    start = true;
                 }
-            });
-        self.settings_scroll = settings_scroll;
+                let (file, checked) = &self.files[index];
+                let selected = index == self.selected;
+                if selected {
+                    ui.insert(SelectedRow);
+                } else if self.visual.is_some_and(|anchor| {
+                    (anchor.min(self.selected)..=anchor.max(self.selected)).contains(&index)
+                }) {
+                    ui.insert(Block::new().background(Color::DARK_GRAY));
+                }
+                let color = if file.failed {
+                    Color::RED
+                } else {
+                    Color::Reset
+                };
+                let check = if *checked { "[✓] " } else { "[ ] " };
+                let mark = if file.failed { "✗ " } else { "" };
+                let line = ui.scratch().fmt(format_args!("{check}{mark}{}", file.name));
+                let spans = [
+                    Span::new(0..check.len()),
+                    Span::new(check.len()..line.len()).style(SpanStyle::new().color(color)),
+                ];
+                ui.insert(RichText::new(&line, &spans).attributes(if selected {
+                    TextAttributes::INVERSE
+                } else {
+                    TextAttributes::NONE
+                }));
+            }
+        }
+        {
+            let mut settings = main
+                .child()
+                .item(flex::item().width(Sizing::Percent(1.0 / 3.0)))
+                .layout(flex::column().align(Align::Stretch))
+                .pad(1);
+            settings.insert(panel("settings"));
+            let mut column = Scroll::new(&mut self.settings_scroll)
+                .begin(settings.child().item(flex::item().grow()).ui())
+                .content()
+                .layout(flex::column().gap(1).align(Align::Stretch));
+            for row in 0..3 {
+                let mut controls = column
+                    .child()
+                    .item(flex::item().height(4))
+                    .layout(flex::row().gap(1).align(Align::Stretch));
+                for index in row * 2..row * 2 + 2 {
+                    let (label, key, options) = SETTINGS[index];
+                    if key == 'i' && self.config.output_format == OutputFormat::Mobi {
+                        continue;
+                    }
+                    let value = options[self.setting_selection(index)];
+                    if control(
+                        controls
+                            .child()
+                            .key(setting_keys, key as u32)
+                            .item(flex::item().width(Sizing::grow()))
+                            .ui(),
+                        label,
+                        key,
+                        value,
+                        self.modal
+                            .as_ref()
+                            .is_some_and(|modal| modal.kind == ModalKind::Setting(index)),
+                    ) && !blocked
+                    {
+                        self.handle_key(Key::Character(key), false);
+                    }
+                }
+            }
+            {
+                let mut row = column
+                    .child()
+                    .item(flex::item().height(4))
+                    .layout(flex::row().gap(1).align(Align::Stretch));
+                for field in [Field::Quality, Field::Brightness, Field::Gamma] {
+                    let selected = self.selected_field == Some(field);
+                    let ui = row.child().item(flex::item().width(Sizing::grow())).ui();
+                    let delta = match field {
+                        Field::Quality => match self.config.image_format {
+                            ImageFormat::Jpeg { quality } | ImageFormat::WebP { quality } => {
+                                adjuster(ui, "quality", 'u', format_args!("{quality}"), selected)
+                            }
+                            ImageFormat::Png { compression } => adjuster(
+                                ui,
+                                "compression",
+                                'u',
+                                format_args!("{compression:?}"),
+                                selected,
+                            ),
+                        },
+                        Field::Brightness => adjuster(
+                            ui,
+                            "brightness",
+                            'b',
+                            format_args!("{}", self.config.brightness),
+                            selected,
+                        ),
+                        Field::Gamma => adjuster(
+                            ui,
+                            "gamma",
+                            'g',
+                            format_args!("{:.2}", self.config.gamma),
+                            selected,
+                        ),
+                    };
+                    if !blocked && delta != 0 {
+                        self.selected_field = Some(field);
+                        self.adjust(field, delta > 0, false);
+                    }
+                }
+            }
+            if control(
+                column.child().ui(),
+                "device",
+                'd',
+                format_args!(
+                    "{} ({}×{})",
+                    self.config.device.name,
+                    self.config.device.dimensions.0,
+                    self.config.device.dimensions.1
+                ),
+                self.modal
+                    .as_ref()
+                    .is_some_and(|modal| modal.kind == ModalKind::Devices),
+            ) && !blocked
+            {
+                self.handle_key(Key::Character('d'), false);
+            }
+            drop(column);
+            if button(
+                settings.child().item(flex::item().height(3)).ui(),
+                format_args!(
+                    "▶ process {count} comic{} [enter]",
+                    if count == 1 { "" } else { "s" }
+                ),
+                count > 0,
+                Color::GREEN,
+            ) && !blocked
+            {
+                start = true;
+            }
+        }
         {
             let mut preview = main
                 .child()
-                .item(flex::item().width(Sizing::grow()))
+                .item(flex::item().width(Sizing::Percent(1.0 / 3.0)))
                 .layout(flex::column().gap(1).align(Align::Stretch))
                 .pad(1);
             preview.insert(panel("preview"));
@@ -451,61 +432,61 @@ impl ConfigState {
                     .child()
                     .insert(RichText::new(&line, &spans).options(TextOptions::new().max_lines(1)));
             }
-            preview
-                .child()
-                .item(flex::item().grow())
-                .build(|mut ui: Ui<'_>| {
-                    if self.preview.loading
-                        && self.preview.loaded.as_ref().is_none_or(|loaded| {
-                            loaded.file != self.selected
-                                || self
-                                    .preview
-                                    .requested
-                                    .as_ref()
-                                    .is_some_and(|(_, _, page)| *page != loaded.page)
-                        })
-                    {
-                        let phase = ui.animate_loop(Tween::new(1.4, Easing::LINEAR));
-                        let mut line = String::with_capacity(48);
-                        for index in 0..9 {
-                            let level =
-                                ((phase * std::f32::consts::TAU - index as f32 * 0.55).sin() * 3.5
-                                    + 3.5)
-                                    .round() as usize;
-                            line.push_str(["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][level]);
-                        }
-                        let bars = line.len();
-                        line.push_str("\n\nloading preview");
-                        let spans = [
-                            Span::new(0..bars).style(SpanStyle::new().color(Color::CYAN)),
-                            Span::new(bars..line.len())
-                                .style(SpanStyle::new().attributes(TextAttributes::DIM)),
-                        ];
-                        ui.insert(
-                            RichText::new(&line, &spans).options(
-                                TextOptions::new()
-                                    .horizontal_align(HorizontalAlign::Center)
-                                    .vertical_align(VerticalAlign::Center),
-                            ),
-                        );
-                    } else if let Some(error) = &self.preview.error {
-                        ui.insert(
-                            Text::new(error)
-                                .color(Color::YELLOW)
-                                .options(TextOptions::new().wrap(TextWrap::Word)),
-                        );
-                    } else if !matches!(
-                        self.modal.as_ref().map(|modal| modal.kind),
-                        Some(ModalKind::Help | ModalKind::Devices)
-                    ) {
-                        if let Some(loaded) = &self.preview.loaded {
-                            ui.insert(Image::new(&loaded.image).fit(ImageFit::Contain));
-                        }
+            {
+                let mut ui = preview.child().item(flex::item().grow()).ui();
+                if self.preview.loading
+                    && self.preview.loaded.as_ref().is_none_or(|loaded| {
+                        loaded.file != self.selected
+                            || self
+                                .preview
+                                .requested
+                                .as_ref()
+                                .is_some_and(|(_, _, page)| *page != loaded.page)
+                    })
+                {
+                    let phase = ui
+                        .interval(Duration::from_millis(1400))
+                        .phase(Duration::from_millis(33));
+                    let mut line = String::with_capacity(48);
+                    for index in 0..9 {
+                        let level = ((phase * std::f32::consts::TAU - index as f32 * 0.55).sin()
+                            * 3.5
+                            + 3.5)
+                            .round() as usize;
+                        line.push_str(["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"][level]);
                     }
-                });
+                    let bars = line.len();
+                    line.push_str("\n\nloading preview");
+                    let spans = [
+                        Span::new(0..bars).style(SpanStyle::new().color(Color::CYAN)),
+                        Span::new(bars..line.len())
+                            .style(SpanStyle::new().attributes(TextAttributes::DIM)),
+                    ];
+                    ui.insert(
+                        RichText::new(&line, &spans).options(
+                            TextOptions::new()
+                                .horizontal_align(HorizontalAlign::Center)
+                                .vertical_align(VerticalAlign::Center),
+                        ),
+                    );
+                } else if let Some(error) = &self.preview.error {
+                    ui.insert(
+                        Text::new(error)
+                            .color(Color::YELLOW)
+                            .options(TextOptions::new().wrap(TextWrap::Word)),
+                    );
+                } else if !matches!(
+                    self.modal.as_ref().map(|modal| modal.kind),
+                    Some(ModalKind::Help | ModalKind::Devices)
+                ) {
+                    if let Some(loaded) = &self.preview.loaded {
+                        ui.insert(Image::new(&loaded.image).fit(ImageFit::Contain));
+                    }
+                }
+            }
             let mut navigation = preview
                 .child()
-                .item(flex::item().height(Sizing::fixed(3)))
+                .item(flex::item().height(3))
                 .layout(flex::row().gap(1).align(Align::Stretch));
             let total_pages = self
                 .preview
@@ -514,11 +495,15 @@ impl ConfigState {
                 .filter(|loaded| loaded.file == self.selected)
                 .map_or(0, |loaded| loaded.total_pages);
             for (label, direction) in [("◀ prev", -1), ("random", 0), ("next ▶", 1)] {
-                if navigation
-                    .child()
-                    .item(flex::item().width(Sizing::grow()))
-                    .build(|ui: Ui<'_>| button(ui, label, total_pages > 0, Color::CYAN))
-                    && !blocked
+                if button(
+                    navigation
+                        .child()
+                        .item(flex::item().width(Sizing::grow()))
+                        .ui(),
+                    label,
+                    total_pages > 0,
+                    Color::CYAN,
+                ) && !blocked
                 {
                     let page = self
                         .preview
@@ -576,16 +561,14 @@ impl ConfigState {
                     height,
                 )
             };
-            let mut overlay = main
-                .place(
-                    Id::ROOT,
-                    absolute::place()
-                        .width(absolute::Sizing::full())
-                        .height(absolute::Sizing::full()),
-                )
-                .parent(Id::ROOT)
-                .z_index(1)
-                .layout(());
+            let mut overlay = main.child().place(
+                Id::ROOT,
+                absolute::place()
+                    .width(absolute::Sizing::full())
+                    .height(absolute::Sizing::full()),
+            );
+            overlay.parent(Id::ROOT).z_index(1);
+            let mut overlay = overlay.layout(());
             let mut close = overlay.interact(interact::press()).clicked;
             overlay.interact(interact::scroll());
             if !dropdown {
@@ -593,13 +576,10 @@ impl ConfigState {
             }
             let overlay_id = overlay.id();
             let mut popup = overlay
+                .child()
                 .place(
                     overlay_id,
-                    absolute::place()
-                        .x(x)
-                        .y(y)
-                        .width(absolute::Sizing::fixed(width))
-                        .height(absolute::Sizing::fixed(height)),
+                    absolute::place().x(x).y(y).width(width).height(height),
                 )
                 .layout(
                     flex::column()
@@ -621,78 +601,79 @@ impl ConfigState {
                 .item(flex::item().grow())
                 .layout(flex::row().gap(1).align(Align::Stretch));
             let mut confirm = false;
-            let _ = Scroll::new(&mut modal.scroll)
-                .begin(content.child().item(flex::item().width(Sizing::grow())))
-                .content(|ui| {
-                    let mut list = ui.layout(flex::column().align(Align::Stretch));
-                    for index in 0..count {
-                        list.child().build(|mut ui: Ui<'_>| {
-                            let press = ui.interact(interact::press());
-                            if press.clicked {
-                                modal.selected = index;
-                                confirm = dropdown;
-                            }
-                            let selected = modal.selected == index;
-                            if selected && !dropdown {
-                                ui.insert(SelectedRow);
-                            }
-                            let attributes = if selected {
-                                TextAttributes::INVERSE
-                            } else {
-                                TextAttributes::NONE
-                            };
-                            match modal.kind {
-                                ModalKind::Help => {
-                                    let binding = &KEYBINDINGS[index];
-                                    ui.insert(
-                                        Text::new(format_args!(
-                                            "{:<12} {}",
-                                            binding.key, binding.action
-                                        ))
-                                        .attributes(attributes),
-                                    );
-                                }
-                                ModalKind::Devices => {
-                                    let device = &DEVICE_PRESETS[index];
-                                    ui.insert(
-                                        Text::new(format_args!(
-                                            "{:<20} {:>4}×{:<4} {}",
-                                            device.name,
-                                            device.dimensions.0,
-                                            device.dimensions.1,
-                                            if *device == self.config.device {
-                                                "✓"
-                                            } else {
-                                                ""
-                                            }
-                                        ))
-                                        .attributes(attributes),
-                                    );
-                                }
-                                ModalKind::Setting(setting) => {
-                                    if selected {
-                                        ui.insert(Block::new().background(Color::CYAN));
-                                    } else if press.hovered {
-                                        ui.insert(Tint::new([255; 3], 24));
-                                    }
-                                    ui.insert(
-                                        Text::new(format_args!(
-                                            " {} {} ",
-                                            if self.setting_selection(setting) == index {
-                                                "●"
-                                            } else {
-                                                " "
-                                            },
-                                            SETTINGS[setting].2[index],
-                                        ))
-                                        .color(if selected { Color::BLACK } else { Color::Reset })
-                                        .options(TextOptions::new().max_lines(1)),
-                                    );
-                                }
-                            }
-                        });
+            let mut list = Scroll::new(&mut modal.scroll)
+                .begin(
+                    content
+                        .child()
+                        .item(flex::item().width(Sizing::grow()))
+                        .ui(),
+                )
+                .content()
+                .layout(flex::column().align(Align::Stretch));
+            for index in 0..count {
+                let mut ui = list.child().ui();
+                let press = ui.interact(interact::press());
+                if press.clicked {
+                    modal.selected = index;
+                    confirm = dropdown;
+                }
+                let selected = modal.selected == index;
+                if selected && !dropdown {
+                    ui.insert(SelectedRow);
+                }
+                let attributes = if selected {
+                    TextAttributes::INVERSE
+                } else {
+                    TextAttributes::NONE
+                };
+                match modal.kind {
+                    ModalKind::Help => {
+                        let binding = &KEYBINDINGS[index];
+                        ui.insert(
+                            Text::new(format_args!("{:<12} {}", binding.key, binding.action))
+                                .attributes(attributes),
+                        );
                     }
-                });
+                    ModalKind::Devices => {
+                        let device = &DEVICE_PRESETS[index];
+                        ui.insert(
+                            Text::new(format_args!(
+                                "{:<20} {:>4}×{:<4} {}",
+                                device.name,
+                                device.dimensions.0,
+                                device.dimensions.1,
+                                if *device == self.config.device {
+                                    "✓"
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .attributes(attributes),
+                        );
+                    }
+                    ModalKind::Setting(setting) => {
+                        if selected {
+                            ui.insert(Block::new().background(Color::CYAN));
+                        } else if press.hovered {
+                            ui.insert(Tint::new([255; 3], 24));
+                        }
+                        ui.insert(
+                            Text::new(format_args!(
+                                " {} {} ",
+                                if self.setting_selection(setting) == index {
+                                    "●"
+                                } else {
+                                    " "
+                                },
+                                SETTINGS[setting].2[index],
+                            ))
+                            .color(if selected { Color::BLACK } else { Color::Reset })
+                            .options(TextOptions::new().max_lines(1)),
+                        );
+                    }
+                }
+            }
+            drop(list);
             if modal.kind == ModalKind::Help {
                 content
                     .child()
@@ -706,17 +687,27 @@ impl ConfigState {
             if !dropdown {
                 let mut buttons = popup
                     .child()
-                    .item(flex::item().height(Sizing::fixed(3)))
+                    .item(flex::item().height(3))
                     .layout(flex::row().gap(1).align(Align::Stretch));
                 confirm = modal.kind == ModalKind::Devices
-                    && buttons
+                    && button(
+                        buttons
+                            .child()
+                            .item(flex::item().width(Sizing::grow()))
+                            .ui(),
+                        "confirm [enter]",
+                        true,
+                        Color::CYAN,
+                    );
+                close |= button(
+                    buttons
                         .child()
                         .item(flex::item().width(Sizing::grow()))
-                        .build(|ui: Ui<'_>| button(ui, "confirm [enter]", true, Color::CYAN));
-                close |= buttons
-                    .child()
-                    .item(flex::item().width(Sizing::grow()))
-                    .build(|ui: Ui<'_>| button(ui, "close [esc]", true, Color::CYAN));
+                        .ui(),
+                    "close [esc]",
+                    true,
+                    Color::CYAN,
+                );
             }
             drop(popup);
             drop(overlay);

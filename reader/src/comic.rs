@@ -171,10 +171,6 @@ impl DecodeWorker {
         worker
     }
 
-    pub fn screen(&self) -> (u32, u32) {
-        self.screen
-    }
-
     pub fn decode_page_sync(
         &self,
         source: &PageSource,

@@ -45,7 +45,6 @@ pub struct App {
 }
 
 pub struct State {
-    pub worker: &'static DecodeWorker,
     pub overlay: Overlay,
     pub controls_open: bool,
     pub cache_stats: Option<(usize, u64)>,
@@ -62,13 +61,11 @@ pub enum Overlay {
 }
 
 impl App {
-    pub fn new(initial_dir: PathBuf, screen: (u32, u32), wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let worker = DecodeWorker::spawn(screen, wake);
-        let browse = Browse::new(initial_dir, worker);
+    pub fn new(initial_dir: PathBuf) -> Self {
+        let browse = Browse::new(initial_dir);
 
         Self {
             state: State {
-                worker,
                 overlay: Overlay::None,
                 controls_open: false,
                 cache_stats: None,
@@ -80,8 +77,8 @@ impl App {
         }
     }
 
-    pub fn drain_decoded(&mut self) -> bool {
-        self.state.worker.drain(&mut self.decoded);
+    pub fn drain_decoded(&mut self, worker: &DecodeWorker) -> bool {
+        worker.drain(&mut self.decoded);
         if self.decoded.is_empty() {
             return false;
         }
@@ -116,7 +113,7 @@ impl App {
         true
     }
 
-    pub fn resume_if_needed(&mut self, settings: &Settings) {
+    pub fn resume_if_needed(&mut self, settings: &Settings, worker: &DecodeWorker) {
         if !settings.in_reader {
             return;
         }
@@ -127,7 +124,7 @@ impl App {
             return;
         };
         let start_page = settings.progress.get(&entry.path).map_or(0, |p| p.page);
-        self.open_comic(&entry, start_page);
+        self.open_comic(&entry, start_page, worker);
     }
 
     pub fn sleep_cover<C: Context>(&mut self, cx: &mut C) -> Option<GrayPage> {
@@ -135,7 +132,7 @@ impl App {
             if let Some((p, _)) = reader.pages.try_get_or_insert(0, |_| None) {
                 return Some(p.clone());
             }
-            return self.state.worker.decode_page_sync(&reader.source, 0, reader.opts, None).ok();
+            return cx.worker().decode_page_sync(&reader.source, 0, reader.opts, None).ok();
         }
         let path = cx.settings().last_book.clone()?;
         let kind = if path.is_dir() {
@@ -150,8 +147,7 @@ impl App {
             item_count: None,
         };
         let source = crate::comic::PageSource::open(&entry).ok()?;
-        self.state
-            .worker
+        cx.worker()
             .decode_page_sync(&source, 0, crate::comic::PageOpts::default(), None)
             .ok()
     }
@@ -160,11 +156,12 @@ impl App {
         &mut self,
         entry: &BrowseEntry,
         start_page: usize,
+        worker: &DecodeWorker,
     ) -> Option<crate::platform::BookProgress> {
-        match Reader::open(entry, start_page, self.state.worker) {
+        match Reader::open(entry, start_page) {
             Ok(reader) => {
                 // cancel pending thumbnail decodes while reading but keep browse page and cached thumbs
-                self.state.worker.clear_queue();
+                worker.clear_queue();
                 self.browse.retain_loaded_thumbs();
                 let prog = reader.progress();
                 self.reader = Some(reader);
@@ -182,10 +179,7 @@ impl App {
         root.insert(Rectangle::new().background(color::BG));
 
         if let Some(splash) = &mut self.splash {
-            let done = root
-                .child()
-                .item(flex::item().grow())
-                .build(|ui: Ui<'_, C>| splash.build(ui));
+            let done = splash.build(root.child().item(flex::item().grow()).ui());
             if done {
                 self.splash = None;
                 root.context_mut().request_full_flash();
@@ -194,7 +188,8 @@ impl App {
             }
         }
 
-        let (_, vswipe) = root.interact(Swipe);
+        // one swipe for every screen since only one interaction can capture a contact
+        let (hswipe, vswipe) = root.interact(Swipe);
         let grid_open = self.reader.as_ref().is_some_and(|r| r.grid.is_some());
         if vswipe > 0 && !self.state.controls_open && !grid_open && matches!(self.state.overlay, Overlay::None) {
             self.state.controls_open = true;
@@ -204,10 +199,12 @@ impl App {
         }
 
         if let Some(reader) = &mut self.reader {
-            let keep = root
-                .child()
-                .item(flex::item().grow())
-                .build(|ui: Ui<'_, C>| reader.build(ui, &mut self.state, &self.browse));
+            let keep = reader.build(
+                root.child().item(flex::item().grow()).ui(),
+                &mut self.state,
+                &self.browse,
+                (hswipe, vswipe),
+            );
             if !keep {
                 if let Some(reader) = self.reader.take() {
                     let s = root.context_mut().settings();
@@ -217,11 +214,7 @@ impl App {
                 self.browse.history_dirty = true;
                 root.context_mut().request_full_flash();
             }
-        } else if let Some(entry) = root
-            .child()
-            .item(flex::item().grow())
-            .build(&mut self.browse)
-        {
+        } else if let Some(entry) = self.browse.build(root.child().item(flex::item().grow()).ui(), hswipe) {
             let start_page = match root
                 .context_mut()
                 .settings()
@@ -232,7 +225,7 @@ impl App {
                 Some(p) if !p.is_read() => p.page,
                 _ => 0,
             };
-            if let Some(prog) = self.open_comic(&entry, start_page) {
+            if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
                 let s = root.context_mut().settings();
                 s.progress.insert(entry.path.clone(), prog);
                 s.last_book = Some(entry.path);
@@ -247,10 +240,9 @@ impl App {
         match &self.state.overlay {
             Overlay::None => {}
             Overlay::Settings => {
-                root.place(Id::ROOT, overlay_place)
-                    .parent(Id::ROOT)
-                    .z_index(40)
-                    .build(|ui: Ui<'_, C>| settings::build(ui, &mut self.state, &mut self.browse));
+                let mut ui = root.child().place(Id::ROOT, overlay_place);
+                ui.parent(Id::ROOT).z_index(40);
+                settings::build(ui, &mut self.state, &mut self.browse);
             }
             Overlay::JumpToBook { entry, start_page } => {
                 let entry = entry.clone();
@@ -260,17 +252,14 @@ impl App {
                 } else {
                     "PREVIOUS BOOK"
                 };
-                match root
-                    .place(Id::ROOT, overlay_place)
-                    .parent(Id::ROOT)
-                    .z_index(25)
-                    .build(|ui: Ui<'_, C>| jump_prompt(ui, eyebrow, &entry.title))
-                {
+                let mut ui = root.child().place(Id::ROOT, overlay_place);
+                ui.parent(Id::ROOT).z_index(25);
+                match jump_prompt(ui, eyebrow, &entry.title) {
                     None => {}
                     Some(false) => self.state.overlay = Overlay::None,
                     Some(true) => {
                         self.state.overlay = Overlay::None;
-                        if let Some(prog) = self.open_comic(&entry, start_page) {
+                        if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
                             let s = root.context_mut().settings();
                             s.progress.insert(entry.path.clone(), prog);
                             s.last_book = Some(entry.path);
@@ -283,10 +272,9 @@ impl App {
         }
 
         if self.state.controls_open {
-            root.place(Id::ROOT, overlay_place)
-                .parent(Id::ROOT)
-                .z_index(50)
-                .build(|ui: Ui<'_, C>| control_center::build(ui, &mut self.state));
+            let mut ui = root.child().place(Id::ROOT, overlay_place);
+            ui.parent(Id::ROOT).z_index(50);
+            control_center::build(ui, &mut self.state);
         }
     }
 }
@@ -300,7 +288,7 @@ fn jump_prompt<C: Context>(mut ui: Ui<'_, C>, eyebrow: &str, title: &str) -> Opt
 
     let mut backdrop = ui.layout(flex::column().align(Align::Center).justify(Justify::Center));
     {
-        let mut dialog = backdrop.child().item(flex::item().width(720.0));
+        let mut dialog = backdrop.child().item(flex::item().width(720.0)).ui();
         dialog.interact(interact::press());
         let mut card = dialog
             .layout(flex::column().gap(sz::MD).align(Align::Stretch))
@@ -326,17 +314,13 @@ fn jump_prompt<C: Context>(mut ui: Ui<'_, C>, eyebrow: &str, title: &str) -> Opt
         let mut row = card
             .child()
             .layout(flex::row().gap(sz::MD).align(Align::Stretch));
-        if row
-            .child()
-            .item(flex::item().grow())
-            .build(Button::new().label("STAY"))
-        {
+        if Button::new().label("STAY").build(row.child().item(flex::item().grow()).ui()) {
             choice = Some(false);
         }
-        if row
-            .child()
-            .item(flex::item().grow())
-            .build(Button::new().label("OPEN").inverted(true))
+        if Button::new()
+            .label("OPEN")
+            .inverted(true)
+            .build(row.child().item(flex::item().grow()).ui())
         {
             choice = Some(true);
         }

@@ -50,7 +50,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
             .child()
             .item(flex::item().height(98.0))
             .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
-        if hdr.child().build(Button::new().label("BACK").icon(Glyph::Back)) {
+        if Button::new().label("BACK").icon(Glyph::Back).build(hdr.child().ui()) {
             hdr.context_mut().request_full_flash();
             state.cache_stats = None;
             state.overlay = super::Overlay::None;
@@ -77,7 +77,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
 
     // 01 reading direction
     let rtl_idx = if rtl { 0 } else { 1 };
-    if let Some(sel) = setting_row(&mut page, "01", "READING DIRECTION", &["RTL", "LTR"], rtl_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "01", "READING DIRECTION", &["RTL", "LTR"], rtl_idx) {
         page.context_mut().settings().rtl = sel == 0;
     }
 
@@ -86,7 +86,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         LibraryView::Grid => 0,
         LibraryView::List => 1,
     };
-    if let Some(sel) = setting_row(&mut page, "02", "LIBRARY LAYOUT", &["GRID", "LIST"], view_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "02", "LIBRARY LAYOUT", &["GRID", "LIST"], view_idx) {
         page.context_mut().settings().view = if sel == 0 { LibraryView::Grid } else { LibraryView::List };
     }
 
@@ -98,7 +98,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         None => 3,
         _ => 1,
     };
-    if let Some(sel) = setting_row(&mut page, "03", "FULL FLASH EVERY", &["4", "6", "12", "OFF"], flash_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "03", "FULL FLASH EVERY", &["4", "6", "12", "OFF"], flash_idx) {
         page.context_mut().settings().flash_interval = match sel {
             0 => Some(4),
             1 => Some(6),
@@ -109,7 +109,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
 
     // 04 dithering
     let dither_idx = if dither { 0 } else { 1 };
-    if let Some(sel) = setting_row(&mut page, "04", "DITHERING", &["BAYER", "NONE"], dither_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "04", "DITHERING", &["BAYER", "NONE"], dither_idx) {
         page.context_mut().settings().dither = sel == 0;
     }
 
@@ -119,7 +119,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         Contrast::Auto => 1,
         Contrast::High => 2,
     };
-    if let Some(sel) = setting_row(&mut page, "05", "CONTRAST", &["OFF", "AUTO", "HIGH"], contrast_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "05", "CONTRAST", &["OFF", "AUTO", "HIGH"], contrast_idx) {
         page.context_mut().settings().contrast = match sel {
             1 => Contrast::Auto,
             2 => Contrast::High,
@@ -129,13 +129,13 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
 
     // 06 auto crop
     let crop_idx = if auto_crop { 0 } else { 1 };
-    if let Some(sel) = setting_row(&mut page, "06", "AUTO CROP", &["ON", "OFF"], crop_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "06", "AUTO CROP", &["ON", "OFF"], crop_idx) {
         page.context_mut().settings().auto_crop = sel == 0;
     }
 
     // 07 spreads
     let spread_idx = usize::from(rotate_spreads);
-    if let Some(sel) = setting_row(&mut page, "07", "SPREADS", &["FIT", "ROTATE"], spread_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "07", "SPREADS", &["FIT", "ROTATE"], spread_idx) {
         page.context_mut().settings().rotate_spreads = sel == 1;
     }
 
@@ -146,7 +146,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         Some(_) => 2,
         None => 3,
     };
-    if let Some(sel) = setting_row(&mut page, "08", "PANEL ZOOM", &["0.3S", "0.5S", "0.7S", "OFF"], zoom_idx) {
+    if let Some(sel) = setting_row(page.child().ui(), "08", "PANEL ZOOM", &["0.3S", "0.5S", "0.7S", "OFF"], zoom_idx) {
         page.context_mut().settings().panel_zoom_ms = match sel {
             0 => Some(300),
             1 => Some(450),
@@ -182,9 +182,9 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
                 .style(text(sz::TEXT_SM, color::MUTED))
                 .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
         );
-        if right.child().build(Button::new().label("CLEAR")) {
+        if Button::new().label("CLEAR").build(right.child().ui()) {
             clear_thumb_cache(right.context_mut().settings().cache_dir.as_deref());
-            state.worker.clear_queue();
+            right.context_mut().worker().clear_queue();
             browse.clear_thumbs();
             state.cache_stats = Some((0, 0));
         }
@@ -229,15 +229,16 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
 }
 
 fn setting_row<C: Context>(
-    parent: &mut Ui<'_, C, blit::state::Open<flex::Layout<f32>>>,
+    ui: Ui<'_, C>,
     num: &str,
     label: &str,
     options: &[&str],
     selected: usize,
 ) -> Option<usize> {
     let mut picked = None;
+    let mut col = ui.layout(flex::column().align(Align::Stretch));
     {
-        let mut row = parent
+        let mut row = col
             .child()
             .item(flex::item().height(sz::ROW))
             .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
@@ -261,19 +262,18 @@ fn setting_row<C: Context>(
             .pad(sz::BORDER);
         group.insert(Rectangle::new().background(color::FG));
         for (i, &opt) in options.iter().enumerate() {
-            if group.child().build(
-                Button::new()
-                    .label(opt)
-                    .kind(ButtonKind::Segment)
-                    .inverted(i == selected),
-            ) {
+            if Button::new()
+                .label(opt)
+                .kind(ButtonKind::Segment)
+                .inverted(i == selected)
+                .build(group.child().ui())
+            {
                 picked = Some(i);
             }
         }
     }
 
-    parent
-        .child()
+    col.child()
         .item(flex::item().height(sz::RULE))
         .insert(Rectangle::new().background(color::RULE));
 
