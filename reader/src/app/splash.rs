@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 use blit::{Id, Sides, Ui};
 use blit_gui::{
@@ -43,7 +43,7 @@ impl Splash {
 
     /// returns true once the splash finishes or is dismissed by a tap
     pub fn build<C: Context>(&mut self, mut ui: Ui<'_, C>) -> bool {
-        let tick = ui.interval(Duration::from_millis(55)).count();
+        let tick = ui.interval(0.055).count();
         let dismissed = tick >= 34 || ui.interact(interact::press()).clicked;
         if dismissed {
             return true;

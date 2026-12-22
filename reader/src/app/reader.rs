@@ -375,7 +375,7 @@ impl Reader {
         let press = ui.interact(interact::press());
         let tap = press
             .clicked
-            .then(|| press.contact.and_then(|id| ui.contact_position(id)))
+            .then(|| press.contact.and_then(|id| ui.contact(id)).map(|c| c.position))
             .flatten();
 
         let mut zoom_toggled = false;

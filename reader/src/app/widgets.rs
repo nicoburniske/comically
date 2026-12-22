@@ -178,7 +178,7 @@ impl<C: Context> Interact<C> for Scrub {
     type State = ();
     type Response = ScrubResponse;
 
-    fn capture(&self, (): &(), cx: &mut CaptureCx<'_, f32>) {
+    fn capture(&self, (): &mut (), cx: &mut CaptureCx<'_, f32>) {
         if cx.contacts().any(|c| c.owned) {
             return;
         }
@@ -232,7 +232,7 @@ impl<C: Context> Interact<C> for Swipe {
     type State = ();
     type Response = (i8, i8);
 
-    fn capture(&self, (): &(), cx: &mut CaptureCx<'_, f32>) {
+    fn capture(&self, (): &mut (), cx: &mut CaptureCx<'_, f32>) {
         if cx.contacts().any(|c| c.owned) {
             return;
         }
@@ -318,7 +318,7 @@ impl<C: Context> Interact<C> for LongPress {
     type State = Option<ContactId>;
     type Response = Option<Point<f32>>;
 
-    fn capture(&self, _: &Option<ContactId>, cx: &mut CaptureCx<'_, f32>) {
+    fn capture(&self, _: &mut Option<ContactId>, cx: &mut CaptureCx<'_, f32>) {
         let Some(duration) = self.duration else {
             return;
         };

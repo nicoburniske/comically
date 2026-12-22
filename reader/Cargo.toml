@@ -11,11 +11,11 @@ repository = "https://github.com/nicoburniske/comically"
 publish = false
 
 [dependencies]
-blit-ui = { git = "https://github.com/nicoburniske/blit", rev = "bc1a86234907" }
-blit-cpu = { git = "https://github.com/nicoburniske/blit", rev = "bc1a86234907", features = ["std"] }
-blit-gui = { git = "https://github.com/nicoburniske/blit", rev = "bc1a86234907" }
-blit-util = { git = "https://github.com/nicoburniske/blit", rev = "bc1a86234907" }
-blit-widget = { git = "https://github.com/nicoburniske/blit", rev = "bc1a86234907" }
+blit-ui = { git = "https://github.com/nicoburniske/blit", rev = "c03f9765c76f" }
+blit-cpu = { git = "https://github.com/nicoburniske/blit", rev = "c03f9765c76f", features = ["std"] }
+blit-gui = { git = "https://github.com/nicoburniske/blit", rev = "c03f9765c76f" }
+blit-util = { git = "https://github.com/nicoburniske/blit", rev = "c03f9765c76f" }
+blit-widget = { git = "https://github.com/nicoburniske/blit", rev = "c03f9765c76f" }
 fontdue = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 libc = "0.2"

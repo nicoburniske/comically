@@ -8,7 +8,7 @@ use blit_tui::{
     TuiContext, Ui,
 };
 use image::GrayImage;
-use std::{rc::Rc, time::Duration};
+use std::rc::Rc;
 
 pub struct SplashScreen {
     image: Rc<GrayImage>,
@@ -24,7 +24,7 @@ impl SplashScreen {
     }
 
     pub fn build(&self, ui: Ui<'_>) -> bool {
-        if ui.timer(Duration::from_millis(2500)).fired() {
+        if ui.timer(2.5).fired() {
             return true;
         }
         let brightness = ui

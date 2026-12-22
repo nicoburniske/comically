@@ -444,9 +444,7 @@ impl ConfigState {
                                 .is_some_and(|(_, _, page)| *page != loaded.page)
                     })
                 {
-                    let phase = ui
-                        .interval(Duration::from_millis(1400))
-                        .phase(Duration::from_millis(33));
+                    let phase = ui.interval(1.4).fraction(0.033);
                     let mut line = String::with_capacity(48);
                     for index in 0..9 {
                         let level = ((phase * std::f32::consts::TAU - index as f32 * 0.55).sin()
