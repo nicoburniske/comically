@@ -14,21 +14,18 @@ use blit_gui::{
     rectangle::Rectangle,
     text::{Text, TextOptions, TextOverflow},
 };
-use blit_widget::{
-    interact,
-    layout::{
-        Align, Justify,
-        absolute::{self, Sizing},
-        flex,
-    },
+use blit_widget::layout::{
+    Align,
+    absolute::{self, Sizing},
+    flex,
 };
 
 use self::{
     browse::Browse,
     reader::Reader,
     splash::Splash,
-    theme::{border, color, sz, text, text_bold},
-    widgets::{Button, Swipe},
+    theme::{color, sz, text, text_bold},
+    widgets::{Button, modal_card, swipe},
 };
 use crate::{
     comic::{BrowseEntry, DecodeResult, DecodeWorker},
@@ -105,7 +102,7 @@ impl App {
                     if small {
                         self.browse.row_thumbs.insert(path, page);
                     } else {
-                        self.browse.thumbs.insert(path, page);
+                        self.browse.grid_thumbs.insert(path, page);
                     }
                 }
             }
@@ -120,6 +117,7 @@ impl App {
         let Some(last) = &settings.last_book else {
             return;
         };
+        self.browse.show_book_folder(last, settings.view, worker);
         let Some(entry) = self.browse.entries.iter().find(|e| &e.path == last).cloned() else {
             return;
         };
@@ -189,7 +187,7 @@ impl App {
         }
 
         // one swipe for every screen since only one interaction can capture a contact
-        let (hswipe, vswipe) = root.interact(Swipe);
+        let (hswipe, vswipe) = swipe(&mut root);
         let grid_open = self.reader.as_ref().is_some_and(|r| r.grid.is_some());
         if vswipe > 0 && !self.state.controls_open && !grid_open && matches!(self.state.overlay, Overlay::None) {
             self.state.controls_open = true;
@@ -202,14 +200,20 @@ impl App {
             let keep = reader.build(
                 root.child().item(flex::item().grow()).ui(),
                 &mut self.state,
-                &self.browse,
                 (hswipe, vswipe),
             );
             if !keep {
                 if let Some(reader) = self.reader.take() {
-                    let s = root.context_mut().settings();
-                    s.progress.insert(reader.path.clone(), reader.progress());
-                    s.in_reader = false;
+                    let view = {
+                        let s = root.context_mut().settings();
+                        s.progress.insert(reader.path.clone(), reader.progress());
+                        s.in_reader = false;
+                        if let Some(parent) = reader.path.parent() {
+                            s.dir = parent.to_path_buf();
+                        }
+                        s.view
+                    };
+                    self.browse.show_book_folder(&reader.path, view, root.context_mut().worker());
                 }
                 self.browse.history_dirty = true;
                 root.context_mut().request_full_flash();
@@ -227,6 +231,9 @@ impl App {
             };
             if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
                 let s = root.context_mut().settings();
+                if let Some(parent) = entry.path.parent() {
+                    s.dir = parent.to_path_buf();
+                }
                 s.progress.insert(entry.path.clone(), prog);
                 s.last_book = Some(entry.path);
                 s.in_reader = true;
@@ -252,15 +259,41 @@ impl App {
                 } else {
                     "PREVIOUS BOOK"
                 };
-                let mut ui = root.child().place(Id::ROOT, overlay_place);
-                ui.parent(Id::ROOT).z_index(25);
-                match jump_prompt(ui, eyebrow, &entry.title) {
+                let choice = {
+                    let (backdrop, mut card) = modal_card(root.child().ui());
+                    card.child()
+                        .insert(Text::new(eyebrow).style(text(sz::TEXT_XS, color::MUTED)));
+                    card.child().insert(
+                        Text::new(&entry.title)
+                            .style(text_bold(sz::TEXT_MD, color::FG))
+                            .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
+                    );
+                    card.child()
+                        .item(flex::item().height(sz::RULE))
+                        .insert(Rectangle::new().background(color::RULE));
+                    let mut row = card.child().layout(flex::row().gap(sz::MD).align(Align::Stretch));
+                    if Button::new().label("STAY").build(row.child().item(flex::item().grow()).ui()) {
+                        Some(false)
+                    } else if Button::new()
+                        .label("OPEN")
+                        .inverted(true)
+                        .build(row.child().item(flex::item().grow()).ui())
+                    {
+                        Some(true)
+                    } else {
+                        backdrop.then_some(false)
+                    }
+                };
+                match choice {
                     None => {}
                     Some(false) => self.state.overlay = Overlay::None,
                     Some(true) => {
                         self.state.overlay = Overlay::None;
                         if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
                             let s = root.context_mut().settings();
+                            if let Some(parent) = entry.path.parent() {
+                                s.dir = parent.to_path_buf();
+                            }
                             s.progress.insert(entry.path.clone(), prog);
                             s.last_book = Some(entry.path);
                             s.in_reader = true;
@@ -277,54 +310,4 @@ impl App {
             control_center::build(ui, &mut self.state);
         }
     }
-}
-
-fn jump_prompt<C: Context>(mut ui: Ui<'_, C>, eyebrow: &str, title: &str) -> Option<bool> {
-    let mut choice = None;
-    ui.insert(Rectangle::new().background(color::SCRIM));
-    if ui.interact(interact::press()).clicked {
-        choice = Some(false);
-    }
-
-    let mut backdrop = ui.layout(flex::column().align(Align::Center).justify(Justify::Center));
-    {
-        let mut dialog = backdrop.child().item(flex::item().width(720.0)).ui();
-        dialog.interact(interact::press());
-        let mut card = dialog
-            .layout(flex::column().gap(sz::MD).align(Align::Stretch))
-            .pad(sz::XL);
-        card.insert(
-            Rectangle::new()
-                .background(color::BG)
-                .border(border(color::FG)),
-        );
-
-        card.child()
-            .insert(Text::new(eyebrow).style(text(sz::TEXT_XS, color::MUTED)));
-        card.child().insert(
-            Text::new(title)
-                .style(text_bold(sz::TEXT_MD, color::FG))
-                .options(TextOptions::new().overflow(TextOverflow::Ellipsis)),
-        );
-
-        card.child()
-            .item(flex::item().height(sz::RULE))
-            .insert(Rectangle::new().background(color::RULE));
-
-        let mut row = card
-            .child()
-            .layout(flex::row().gap(sz::MD).align(Align::Stretch));
-        if Button::new().label("STAY").build(row.child().item(flex::item().grow()).ui()) {
-            choice = Some(false);
-        }
-        if Button::new()
-            .label("OPEN")
-            .inverted(true)
-            .build(row.child().item(flex::item().grow()).ui())
-        {
-            choice = Some(true);
-        }
-    }
-
-    choice
 }

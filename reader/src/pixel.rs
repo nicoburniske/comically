@@ -98,13 +98,6 @@ impl Pixel for Gray8 {
             }
         }
     }
-
-    fn blend_texture_slice_luma(pixels: &mut [Self], source: &[u8]) {
-        let len = pixels.len().min(source.len());
-        // safety: Gray8 is transparent over u8
-        let dst = unsafe { std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), len) };
-        dst.copy_from_slice(&source[..len]);
-    }
 }
 
 /// predecoded 8 bit grayscale comic page sized to the panel

@@ -12,6 +12,7 @@ use std::{
 };
 
 use blit::Paint;
+use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
 use blit_gui::{path::FramePath, rectangle::FrameRectangle, text::FrameText};
 
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
@@ -20,7 +21,8 @@ pub use self::kindle::run;
 pub use self::sim::run;
 use crate::{
     comic::{DecodeJob, DecodeWorker},
-    pixel::GrayPage,
+    font::FontdueText,
+    pixel::{Gray8, GrayPage},
 };
 
 /// single platform context trait implemented directly by kindle, sim, or test contexts
@@ -230,6 +232,35 @@ pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+fn new_renderer<B: PixelBuffer<Pixel = Gray8>>(
+    buf: B,
+    font_path: Option<&Path>,
+) -> Result<Renderer<B, Scanline>, String> {
+    let text = FontdueText::load(font_path)?;
+    let config = RendererConfig {
+        damage_tile_size: 32,
+        glyph_cache_capacity: 2 * 1024 * 1024,
+    };
+    Ok(Renderer::new(buf, Box::new(text), config).strategy(Scanline::default()))
+}
+
+fn blit_cover<B: PixelBuffer<Pixel = Gray8>>(buf: &mut B, cover: &GrayPage) {
+    for y in 0..buf.height() {
+        buf.line_mut(y).fill(Gray8(255));
+    }
+    let ox = buf.width().saturating_sub(cover.width as usize) / 2;
+    let oy = buf.height().saturating_sub(cover.height as usize) / 2;
+    let cw = (cover.width as usize).min(buf.width().saturating_sub(ox));
+    let ch = (cover.height as usize).min(buf.height().saturating_sub(oy));
+    for y in 0..ch {
+        let src = &cover.pixels[y * cover.width as usize..y * cover.width as usize + cw];
+        let dst = &mut buf.line_mut(oy + y)[ox..ox + cw];
+        for (d, &s) in dst.iter_mut().zip(src) {
+            *d = Gray8(s);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

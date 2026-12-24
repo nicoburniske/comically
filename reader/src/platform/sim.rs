@@ -1,11 +1,10 @@
 use blit::{LogicalRect, Paint};
-use blit_cpu::{Renderer, RendererConfig, Scanline, VecBuffer};
+use blit_cpu::{Renderer, Scanline, VecBuffer};
 
-use super::{Context, Settings};
+use super::{Context, Settings, blit_cover, new_renderer};
 use crate::{
     Cli,
     comic::DecodeWorker,
-    font::FontdueText,
     pixel::{Gray8, GrayPage, paint_gray_page},
 };
 
@@ -17,37 +16,6 @@ struct SimContext {
     warmth: u8,
     settings: Settings,
     should_quit: bool,
-}
-
-impl SimContext {
-    fn new(
-        width: u32,
-        height: u32,
-        font_path: Option<&std::path::Path>,
-        settings: Settings,
-        worker: &'static DecodeWorker,
-    ) -> Result<Self, String> {
-        let text = FontdueText::load(font_path)?;
-        let config = RendererConfig {
-            damage_tile_size: 32,
-            glyph_cache_capacity: 2 * 1024 * 1024,
-        };
-        let renderer = Renderer::new(
-            VecBuffer::<Gray8>::new(width as usize, height as usize),
-            Box::new(text),
-            config,
-        )
-        .strategy(Scanline::default());
-        Ok(Self {
-            renderer,
-            worker,
-            brightness: 12,
-            auto_brightness: false,
-            warmth: 6,
-            settings,
-            should_quit: false,
-        })
-    }
 }
 
 impl blit::Context for SimContext {
@@ -373,22 +341,7 @@ mod window {
                         Key::Named(NamedKey::Escape) => event_loop.exit(),
                         Key::Character(c) if c.eq_ignore_ascii_case("s") => {
                             if let Some(cover) = self.app.sleep_cover(&mut self.cx) {
-                                use blit_cpu::PixelBuffer;
-                                let buf = self.cx.renderer.buffer_mut();
-                                for y in 0..buf.height() {
-                                    buf.line_mut(y).fill(super::Gray8(255));
-                                }
-                                let ox = buf.width().saturating_sub(cover.width as usize) / 2;
-                                let oy = buf.height().saturating_sub(cover.height as usize) / 2;
-                                let cw = (cover.width as usize).min(buf.width().saturating_sub(ox));
-                                let ch = (cover.height as usize).min(buf.height().saturating_sub(oy));
-                                for y in 0..ch {
-                                    let src = &cover.pixels[y * cover.width as usize..y * cover.width as usize + cw];
-                                    let dst = &mut buf.line_mut(oy + y)[ox..ox + cw];
-                                    for (d, &s) in dst.iter_mut().zip(src) {
-                                        *d = super::Gray8(s);
-                                    }
-                                }
+                                super::blit_cover(self.cx.renderer.buffer_mut(), &cover);
                                 self.present();
                             }
                         }
@@ -412,7 +365,19 @@ mod window {
         let worker = crate::comic::DecodeWorker::spawn((cli.width, cli.height), move || {
             let _ = proxy.send_event(());
         });
-        let cx = SimContext::new(cli.width, cli.height, cli.font_path.as_deref(), settings, worker)?;
+        let renderer = super::new_renderer(
+            super::VecBuffer::<super::Gray8>::new(cli.width as usize, cli.height as usize),
+            cli.font_path.as_deref(),
+        )?;
+        let cx = SimContext {
+            renderer,
+            worker,
+            brightness: 12,
+            auto_brightness: false,
+            warmth: 6,
+            settings,
+            should_quit: false,
+        };
         let mut app = App::new(initial_dir);
         app.resume_if_needed(&cx.settings, cx.worker);
 

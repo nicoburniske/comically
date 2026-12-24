@@ -10,18 +10,17 @@ use std::{
 };
 
 use blit::{LogicalRect, LogicalSize, Paint, Slop, Tree, Ui, input::Input};
-use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
+use blit_cpu::{PixelBuffer, Renderer, Scanline};
 
 use self::{
     fb::{KindleFb, Waveform},
     input::{TouchCalibration, TouchInput},
 };
-use super::{Context, Settings};
+use super::{Context, Settings, blit_cover, new_renderer};
 use crate::{
     Cli,
     app::App,
     comic::DecodeWorker,
-    font::FontdueText,
     pixel::{Gray8, GrayPage, paint_gray_page},
 };
 
@@ -248,11 +247,6 @@ pub fn run(cli: Cli) -> Result<(), String> {
     })
     .map_err(|e| format!("touch open failed: {e}"))?;
 
-    let text = FontdueText::load(cli.font_path.as_deref())?;
-    let config = RendererConfig {
-        damage_tile_size: 32,
-        glyph_cache_capacity: 2 * 1024 * 1024,
-    };
     // safety: fb stays alive for the entire duration of run
     let direct_fb = unsafe {
         DirectBuffer::new(
@@ -262,7 +256,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
             info.stride as usize,
         )
     };
-    let renderer = Renderer::new(direct_fb, Box::new(text), config).strategy(Scanline::default());
+    let renderer = new_renderer(direct_fb, cli.font_path.as_deref())?;
     let settings = Settings::load(cli.comics_dir, cli.state_file.as_deref());
     let initial_dir = settings.dir.clone();
     let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
@@ -334,21 +328,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
                     sleeping = true;
                     cx.settings.save(cli.state_file.as_deref());
                     if let Some(cover) = app.sleep_cover(&mut cx) {
-                        let buf = cx.renderer.buffer_mut();
-                        for y in 0..buf.height() {
-                            buf.line_mut(y).fill(Gray8(255));
-                        }
-                        let ox = buf.width().saturating_sub(cover.width as usize) / 2;
-                        let oy = buf.height().saturating_sub(cover.height as usize) / 2;
-                        let copy_w = (cover.width as usize).min(buf.width().saturating_sub(ox));
-                        let copy_h = (cover.height as usize).min(buf.height().saturating_sub(oy));
-                        for y in 0..copy_h {
-                            let src = &cover.pixels[y * cover.width as usize..y * cover.width as usize + copy_w];
-                            let dst = &mut buf.line_mut(oy + y)[ox..ox + copy_w];
-                            for (d, &s) in dst.iter_mut().zip(src) {
-                                *d = Gray8(s);
-                            }
-                        }
+                        blit_cover(cx.renderer.buffer_mut(), &cover);
                         let _ = fb.refresh((0, 0, info.width, info.height), Waveform::Gc16, true, false);
                     }
                 }

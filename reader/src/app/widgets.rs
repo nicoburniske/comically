@@ -1,9 +1,4 @@
-use std::time::Duration;
-
-use blit::{
-    Axis, CaptureCx, Constraints, ContactId, ContactSource, Content, Fit, Interact, InteractCx, LayoutCx, LogicalRect,
-    Phase, Point, Sides, Size, Ui, input::MouseButton,
-};
+use blit::{Axis, Constraints, Content, Fit, Id, LayoutCx, LogicalRect, Sides, Size, Ui};
 use blit_gui::{
     path::{PathBuilder, Stroke},
     rectangle::Rectangle,
@@ -11,7 +6,11 @@ use blit_gui::{
 };
 use blit_widget::{
     interact,
-    layout::{Align, Justify, flex},
+    layout::{
+        Align, Justify,
+        absolute::{self, Sizing},
+        flex,
+    },
 };
 
 use super::{
@@ -19,8 +18,6 @@ use super::{
     theme::{border, color, sz, text_bold},
 };
 use crate::platform::Context;
-
-const LONG_PRESS_DURATION: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, Default)]
 pub enum ButtonKind {
@@ -102,11 +99,30 @@ impl Button<'_> {
     }
 }
 
+/// draggable slider track returning (ratio, released) while pressed or released
+pub fn slider<C: Context>(mut ui: Ui<'_, C>, ratio: f32, ticks: u32) -> Option<(f32, bool)> {
+    ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::BTN));
+    let resp = ui.interact(interact::drag().on_press(true));
+    let pos = (resp.active || resp.released)
+        .then(|| {
+            let area = ui.area()?;
+            let pad = 12.0;
+            Some(((resp.position.x - area.x - pad) / (area.width - pad * 2.0).max(1.0)).clamp(0.0, 1.0))
+        })
+        .flatten();
+    ui.insert(SliderTrack {
+        ratio,
+        ticks,
+        dragging: resp.active,
+    });
+    pos.map(|r| (r, resp.released))
+}
+
 #[derive(Clone, Copy, Debug)]
-pub struct SliderTrack {
-    pub ratio: f32,
-    pub ticks: u32,
-    pub dragging: bool,
+struct SliderTrack {
+    ratio: f32,
+    ticks: u32,
+    dragging: bool,
 }
 
 impl<C: Context> Content<C> for SliderTrack {
@@ -164,109 +180,38 @@ impl<C: Context> Content<C> for SliderTrack {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ScrubResponse {
-    pub x: Option<f32>,
-    pub active: bool,
-    pub released: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Scrub;
-
-impl<C: Context> Interact<C> for Scrub {
-    type State = ();
-    type Response = ScrubResponse;
-
-    fn capture(&self, (): &mut (), cx: &mut CaptureCx<'_, f32>) {
-        if cx.contacts().any(|c| c.owned) {
-            return;
-        }
-        let contact = cx.contacts().find(|c| {
-            c.phase == Phase::Started
-                && matches!(
-                    c.source,
-                    ContactSource::Touch(_) | ContactSource::Mouse(MouseButton::Primary)
-                )
-        });
-        if let Some(contact) = contact {
-            cx.capture(contact.id);
-        }
-    }
-
-    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> ScrubResponse {
-        let Some(contact) = cx.contacts().find(|c| c.owned) else {
-            return ScrubResponse::default();
-        };
-        match contact.phase {
-            Phase::Started | Phase::Changed => ScrubResponse {
-                x: Some(contact.position.x),
-                active: true,
-                released: false,
-            },
-            Phase::Ended => ScrubResponse {
-                x: Some(contact.position.x),
-                active: false,
-                released: true,
-            },
-            Phase::Cancelled => ScrubResponse::default(),
-            Phase::Held => ScrubResponse {
-                x: None,
-                active: true,
-                released: false,
-            },
-        }
-    }
-}
-
-pub fn scrub_ratio(x: f32, area: LogicalRect) -> f32 {
-    let pad = 12.0;
-    ((x - area.x - pad) / (area.width - pad * 2.0).max(1.0)).clamp(0.0, 1.0)
-}
-
-/// captures a contact once it moves past slop so presses beneath it never click
-#[derive(Clone, Copy)]
-pub struct Swipe;
-
-impl<C: Context> Interact<C> for Swipe {
-    type State = ();
-    type Response = (i8, i8);
-
-    fn capture(&self, (): &mut (), cx: &mut CaptureCx<'_, f32>) {
-        if cx.contacts().any(|c| c.owned) {
-            return;
-        }
-        let slop = cx.slop();
-        for c in cx.contacts() {
-            let slop = match c.source {
-                ContactSource::Touch(_) => slop.touch,
-                ContactSource::Mouse(MouseButton::Primary) => slop.mouse,
-                ContactSource::Mouse(_) => continue,
-            };
-            let dx = c.position.x - c.origin.x;
-            let dy = c.position.y - c.origin.y;
-            if matches!(c.phase, Phase::Changed | Phase::Ended) && dx * dx + dy * dy >= slop * slop {
-                cx.capture(c.id);
-                return;
-            }
-        }
-    }
-
-    fn update(&self, (): &mut (), cx: &mut InteractCx<'_, f32>) -> (i8, i8) {
-        for contact in cx.contacts() {
-            if contact.phase == Phase::Ended && contact.owned {
-                let dx = contact.position.x - contact.origin.x;
-                let dy = contact.position.y - contact.origin.y;
-                if dx.abs() >= 90.0 && dx.abs() > dy.abs() * 1.2 {
-                    return (if dx > 0.0 { 1 } else { -1 }, 0);
-                }
-                if dy.abs() >= 90.0 && dy.abs() > dx.abs() * 1.2 {
-                    return (0, if dy > 0.0 { 1 } else { -1 });
-                }
-            }
-        }
+pub fn swipe<C: Context>(ui: &mut Ui<'_, C>) -> (i8, i8) {
+    let drag = ui.interact(interact::drag());
+    let Some(contact) = drag.released.then(|| drag.contact.and_then(|id| ui.contact(id))).flatten() else {
+        return (0, 0);
+    };
+    let dx = contact.position.x - contact.origin.x;
+    let dy = contact.position.y - contact.origin.y;
+    if dx.abs() >= 90.0 && dx.abs() > dy.abs() * 1.2 {
+        (if dx > 0.0 { 1 } else { -1 }, 0)
+    } else if dy.abs() >= 90.0 && dy.abs() > dx.abs() * 1.2 {
+        (0, if dy > 0.0 { 1 } else { -1 })
+    } else {
         (0, 0)
     }
+}
+
+/// dimmed backdrop over the whole screen, whether it was tapped, and the centered card to fill
+pub fn modal_card<'a, C: Context>(ui: Ui<'a, C>) -> (bool, blit::Container<'a, C, flex::Layout<f32>>) {
+    let mut backdrop = ui.place(Id::ROOT, absolute::place().width(Sizing::full()).height(Sizing::full()));
+    backdrop.parent(Id::ROOT).z_index(25);
+    backdrop.insert(Rectangle::new().background(color::SCRIM));
+    let dismissed = backdrop.interact(interact::press()).clicked;
+    let mut ui = backdrop
+        .layout(flex::column().align(Align::Center).justify(Justify::Center))
+        .into_child()
+        .item(flex::item().width(720.0))
+        .ui();
+    // absorb taps inside the card so they do not reach the backdrop
+    ui.interact(interact::press());
+    let mut card = ui.layout(flex::column().gap(sz::MD).align(Align::Stretch)).pad(sz::XL);
+    card.insert(Rectangle::new().background(color::BG).border(border(color::FG)));
+    (dismissed, card)
 }
 
 /// fixed cols by rows grid where every cell gets an equal share of the extent regardless of content
@@ -297,61 +242,5 @@ impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
             cx.set_extent(child, cell);
             cx.set_offset(child, track as f32 * (cell + self.gap));
         }
-    }
-}
-
-/// composes alongside interact::press and captures the contact once held past duration
-#[derive(Clone, Copy)]
-pub struct LongPress {
-    pub duration: Option<Duration>,
-}
-
-impl Default for LongPress {
-    fn default() -> Self {
-        Self {
-            duration: Some(LONG_PRESS_DURATION),
-        }
-    }
-}
-
-impl<C: Context> Interact<C> for LongPress {
-    type State = Option<ContactId>;
-    type Response = Option<Point<f32>>;
-
-    fn capture(&self, _: &mut Option<ContactId>, cx: &mut CaptureCx<'_, f32>) {
-        let Some(duration) = self.duration else {
-            return;
-        };
-        if cx.contacts().any(|c| c.owned) {
-            return;
-        }
-        let slop = cx.slop();
-        for c in cx.contacts() {
-            let slop = match c.source {
-                ContactSource::Touch(_) => slop.touch,
-                ContactSource::Mouse(MouseButton::Primary) => slop.mouse,
-                ContactSource::Mouse(_) => continue,
-            };
-            let dx = c.position.x - c.origin.x;
-            let dy = c.position.y - c.origin.y;
-            if !matches!(c.phase, Phase::Started | Phase::Held | Phase::Changed) || dx * dx + dy * dy >= slop * slop {
-                continue;
-            }
-            let deadline = c.started + duration;
-            if cx.time() >= deadline {
-                cx.capture(c.id);
-            } else {
-                cx.wake_at(deadline);
-            }
-            return;
-        }
-    }
-
-    fn update(&self, fired: &mut Option<ContactId>, cx: &mut InteractCx<'_, f32>) -> Option<Point<f32>> {
-        // fires once on the update that captured the contact
-        let held = cx.contacts().find(|c| c.owned);
-        let fire = held.filter(|c| *fired != Some(c.id)).map(|c| c.origin);
-        *fired = held.map(|c| c.id);
-        fire
     }
 }

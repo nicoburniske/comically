@@ -11,7 +11,7 @@ use blit_widget::{
 use super::{
     icons::{Glyph, Icon},
     theme::{border, color, sz, text, text_bold},
-    widgets::{Button, ButtonKind, Scrub, SliderTrack, Swipe, scrub_ratio},
+    widgets::{self, Button, ButtonKind, swipe},
 };
 use crate::platform::Context;
 
@@ -24,7 +24,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
 
     // dimmed backdrop tap or swipe up closes shade
     ui.insert(Rectangle::new().background(color::SCRIM));
-    let swiped_up = ui.interact(Swipe).1 < 0;
+    let swiped_up = swipe(&mut ui).1 < 0;
     if ui.interact(interact::press()).clicked || swiped_up {
         state.controls_open = false;
         if dark_mode {
@@ -203,19 +203,8 @@ fn slider<C: Context>(ui: Ui<'_, C>, value: u8, max: u8) -> Option<u8> {
     if Button::new().label("-").kind(ButtonKind::Nudge).build(row.child().ui()) {
         updated = Some(value.saturating_sub(1));
     }
-    let scrubbed = {
-        let mut scrub_ui = row.child().item(flex::item().grow().height(sz::BTN)).ui();
-        scrub_ui.hit(Sides::all(sz::HIT_SM));
-        let resp = scrub_ui.interact(Scrub);
-        let ratio = resp.x.and_then(|x| Some(scrub_ratio(x, scrub_ui.area()?)));
-        scrub_ui.insert(SliderTrack {
-            ratio: f32::from(value) / f32::from(max.max(1)),
-            ticks: 6,
-            dragging: resp.active,
-        });
-        ratio
-    };
-    if let Some(r) = scrubbed {
+    let ratio = f32::from(value) / f32::from(max.max(1));
+    if let Some((r, _)) = widgets::slider(row.child().item(flex::item().grow()).ui(), ratio, 6) {
         updated = Some((r * f32::from(max)).round() as u8);
     }
     if Button::new().label("+").kind(ButtonKind::Nudge).build(row.child().ui()) {

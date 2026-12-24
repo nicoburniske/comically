@@ -1,10 +1,9 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     path::PathBuf,
-    time::Duration,
 };
 
-use blit::{Constraints, Scope, Sides, Ui};
+use blit::{Scope, Sides, Ui};
 use blit_gui::{
     rectangle::Rectangle,
     style::Border,
@@ -19,10 +18,10 @@ use blit_widget::{
 use super::{
     icons::{Glyph, Icon},
     theme::{border, color, sz, text_bold},
-    widgets::{Button, LongPress, Scrub, SliderTrack, UniformGrid, scrub_ratio},
+    widgets::{self, Button, UniformGrid},
 };
 use crate::{
-    comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, PageOpts, PageSource},
+    comic::{BrowseEntry, DecodeJob, DecodeWorker, EntryKind, PageOpts, PageSource, scan_dir},
     pixel::GrayPage,
     platform::{BookProgress, Context},
 };
@@ -46,6 +45,7 @@ pub struct Reader {
     pub zoomed: Option<GrayPage>,
     pub hud_open: bool,
     pub turns_since_flash: u32,
+    neighbors: Option<(Option<BrowseEntry>, Option<BrowseEntry>)>,
 }
 
 impl Reader {
@@ -67,6 +67,7 @@ impl Reader {
             zoomed: None,
             hud_open: false,
             turns_since_flash: 0,
+            neighbors: None,
         })
     }
 
@@ -123,7 +124,6 @@ impl Reader {
         &mut self,
         mut ui: Ui<'_, C>,
         state: &mut super::State,
-        browse: &super::browse::Browse,
         (swipe, vswipe): (i8, i8),
     ) -> bool {
         let screen = ui.screen();
@@ -369,8 +369,11 @@ impl Reader {
         let mut close_book = false;
         let mut force_flash = false;
 
-        let long_press = ui.interact(LongPress {
-            duration: panel_zoom_ms.map(|ms| Duration::from_millis(u64::from(ms))),
+        let long_press = panel_zoom_ms.and_then(|ms| {
+            let resp = ui.interact(interact::long_press().duration(ms as f32 / 1000.0));
+            resp.activated
+                .then(|| resp.contact.and_then(|id| ui.contact(id)).map(|c| c.origin))
+                .flatten()
         });
         let press = ui.interact(interact::press());
         let tap = press
@@ -589,29 +592,28 @@ impl Reader {
             return true;
         }
 
-        if step > 0 && self.page_index + 1 >= self.total_pages {
-            if let Some(pos) = browse.entries.iter().position(|e| e.path == self.path)
-                && let Some(entry) = browse.entries[pos + 1..]
-                    .iter()
-                    .find(|e| e.kind != EntryKind::Folder)
-                    .cloned()
-            {
-                state.overlay = super::Overlay::JumpToBook { entry, start_page: 0 };
-            }
-            return true;
-        }
-        if step < 0 && self.page_index == 0 {
-            if let Some(pos) = browse.entries.iter().position(|e| e.path == self.path)
-                && let Some(entry) = browse.entries[..pos]
-                    .iter()
-                    .rev()
-                    .find(|e| e.kind != EntryKind::Folder)
-                    .cloned()
-            {
-                state.overlay = super::Overlay::JumpToBook {
-                    entry,
-                    start_page: usize::MAX,
+        let boundary = (step > 0 && self.page_index + 1 >= self.total_pages)
+            || (step < 0 && self.page_index == 0);
+        if boundary {
+            let (prev, next) = self.neighbors.get_or_insert_with(|| {
+                let Some(parent) = self.path.parent() else {
+                    return (None, None);
                 };
+                let entries = scan_dir(parent);
+                let Some(pos) = entries.iter().position(|e| e.path == self.path) else {
+                    return (None, None);
+                };
+                let prev = entries[..pos].iter().rev().find(|e| e.kind != EntryKind::Folder).cloned();
+                let next = entries[pos + 1..].iter().find(|e| e.kind != EntryKind::Folder).cloned();
+                (prev, next)
+            });
+            let jump = if step > 0 {
+                next.clone().map(|entry| (entry, 0))
+            } else {
+                prev.clone().map(|entry| (entry, usize::MAX))
+            };
+            if let Some((entry, start_page)) = jump {
+                state.overlay = super::Overlay::JumpToBook { entry, start_page };
             }
             return true;
         }
@@ -651,7 +653,7 @@ impl Scale<usize, GrayPage> for PageWeight {
 }
 
 fn scrub_bar<C: Context>(
-    mut ui: Ui<'_, C>,
+    ui: Ui<'_, C>,
     max_idx: usize,
     current: usize,
     preview: &mut Option<usize>,
@@ -662,23 +664,18 @@ fn scrub_bar<C: Context>(
     } else {
         shown as f32 / max_idx as f32
     };
-    ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::BTN));
-    let resp = ui.interact(Scrub);
-    let pos = resp.x.and_then(|x| Some(scrub_ratio(x, ui.area()?)));
-    ui.insert(SliderTrack {
-        ratio,
-        ticks: 8,
-        dragging: resp.active,
-    });
-    if let Some(r) = pos {
-        let idx = (r * max_idx as f32).round() as usize;
-        if resp.released {
+    match widgets::slider(ui, ratio, 8) {
+        Some((r, true)) => {
             *preview = None;
-            return Some(idx);
+            Some((r * max_idx as f32).round() as usize)
         }
-        *preview = Some(idx);
-    } else if !resp.active {
-        *preview = None;
+        Some((r, false)) => {
+            *preview = Some((r * max_idx as f32).round() as usize);
+            None
+        }
+        None => {
+            *preview = None;
+            None
+        }
     }
-    None
 }
