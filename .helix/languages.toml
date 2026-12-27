@@ -1,0 +1,2 @@
+[language-server.rust-analyzer.config]
+linkedProjects = ["./Cargo.toml", "./reader/Cargo.toml"]
