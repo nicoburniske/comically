@@ -3,12 +3,14 @@ use std::{
     sync::Arc,
 };
 
-use blit::{Content, Fit, LogicalRect, Paint, Size, Ui};
-use blit_cpu::{Pixel, PixelBuffer, PremultipliedRgbaColor, Renderer, Scanline};
+use blit::{Content, Fit, Size, Ui};
+use blit_cpu::{Pixel, PremultipliedRgbaColor};
 use blit_gui::{
     color::Color,
     display_list::{Compare, DisplayList},
 };
+
+use crate::platform::Context;
 
 /// 8 bit grayscale pixel where 0 is black and 255 is white
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,86 +111,91 @@ pub struct GrayPage {
     pub pixels: Arc<Vec<u8>>,
 }
 
-impl Compare for GrayPage {
-    fn equal(a: &Self, _: &DisplayList, b: &Self, _: &DisplayList) -> bool {
-        a.id == b.id && a.width == b.width && a.height == b.height && Arc::ptr_eq(&a.pixels, &b.pixels)
-    }
-
-    fn hash(value: &Self, _: &DisplayList, state: &mut impl Hasher) {
-        value.id.hash(state);
-        value.width.hash(state);
-        value.height.hash(state);
-    }
-}
-
-impl<C> Content<C> for GrayPage
-where
-    C: Paint<Self, Scalar = f32>,
-{
-    fn insert(self, ui: &mut Ui<'_, C>) {
+impl Content<Context> for GrayPage {
+    fn insert(self, ui: &mut Ui<'_, Context>) {
         ui.fit(Fit::loose(Size::new(self.width as f32, self.height as f32)));
-        ui.paint(move |cx, area| cx.context_mut().paint(area, &self));
-    }
-}
+        ui.paint(move |cx, area| {
+            struct PageInput {
+                page: GrayPage,
+                invert: bool,
+            }
 
-pub fn paint_gray_page<B: PixelBuffer<Pixel = Gray8>>(
-    renderer: &mut Renderer<B, Scanline>,
-    area: LogicalRect,
-    page: &GrayPage,
-    invert: bool,
-) {
-    renderer.record(area).push(page.clone(), move |page, cx| {
-        let width = page.width as i32;
-        let height = page.height as i32;
-        let ox = cx.bounds.x + (cx.bounds.width - width) / 2;
-        let oy = cx.bounds.y + (cx.bounds.height - height) / 2;
-        let pixels = Arc::clone(&page.pixels);
-        cx.rasterize(
-            (ox, oy, width, height, pixels, invert),
-            |(ox, oy, width, height, pixels, invert), cx| {
-                let stride = *width as usize;
-                cx.for_each_span(|span| {
-                    let y = span.y - *oy;
-                    if y < 0 || y >= *height {
-                        return;
-                    }
-                    let x0 = span.x - *ox;
-                    let row = y as usize * stride;
-                    if x0 >= 0 && x0 + span.pixels.len() as i32 <= *width && span.coverage == 255 {
-                        let src = &pixels[row + x0 as usize..row + x0 as usize + span.pixels.len()];
-                        // safety: Gray8 is transparent over u8
-                        let dst = unsafe {
-                            std::slice::from_raw_parts_mut(
-                                span.pixels.as_mut_ptr().cast::<u8>(),
-                                span.pixels.len(),
-                            )
-                        };
-                        if *invert {
-                            for (d, &s) in dst.iter_mut().zip(src) {
-                                *d = !s;
+            impl Compare for PageInput {
+                fn equal(a: &Self, _: &DisplayList, b: &Self, _: &DisplayList) -> bool {
+                    a.invert == b.invert
+                        && a.page.id == b.page.id
+                        && a.page.width == b.page.width
+                        && a.page.height == b.page.height
+                        && Arc::ptr_eq(&a.page.pixels, &b.page.pixels)
+                }
+
+                fn hash(value: &Self, _: &DisplayList, state: &mut impl Hasher) {
+                    value.invert.hash(state);
+                    value.page.id.hash(state);
+                    value.page.width.hash(state);
+                    value.page.height.hash(state);
+                }
+            }
+
+            let invert = cfg!(all(target_os = "linux", target_arch = "arm")) && cx.context().settings.dark_mode;
+            let input = PageInput {
+                page: self.clone(),
+                invert,
+            };
+            cx.platform_mut().record(area).push(input, |input, cx| {
+                let width = input.page.width as i32;
+                let height = input.page.height as i32;
+                let ox = cx.bounds.x + (cx.bounds.width - width) / 2;
+                let oy = cx.bounds.y + (cx.bounds.height - height) / 2;
+                let pixels = Arc::clone(&input.page.pixels);
+                cx.rasterize(
+                    (ox, oy, width, height, pixels, input.invert),
+                    |(ox, oy, width, height, pixels, invert), cx| {
+                        let stride = *width as usize;
+                        cx.for_each_span(|span| {
+                            let y = span.y - *oy;
+                            if y < 0 || y >= *height {
+                                return;
                             }
-                        } else {
-                            dst.copy_from_slice(src);
-                        }
-                        return;
-                    }
-                    for (i, dst) in span.pixels.iter_mut().enumerate() {
-                        let x = x0 + i as i32;
-                        if x < 0 || x >= *width {
-                            continue;
-                        }
-                        let raw = pixels[row + x as usize];
-                        let luma = if *invert { !raw } else { raw };
-                        if span.coverage == 255 {
-                            dst.0 = luma;
-                        } else {
-                            let a = u16::from(span.coverage);
-                            let inv = 255 - a;
-                            dst.0 = ((u16::from(luma) * a + u16::from(dst.0) * inv + 127) / 255) as u8;
-                        }
-                    }
-                });
-            },
-        );
-    });
+                            let x0 = span.x - *ox;
+                            let row = y as usize * stride;
+                            if x0 >= 0 && x0 + span.pixels.len() as i32 <= *width && span.coverage == 255 {
+                                let src = &pixels[row + x0 as usize..row + x0 as usize + span.pixels.len()];
+                                // safety: Gray8 is transparent over u8
+                                let dst = unsafe {
+                                    std::slice::from_raw_parts_mut(
+                                        span.pixels.as_mut_ptr().cast::<u8>(),
+                                        span.pixels.len(),
+                                    )
+                                };
+                                if *invert {
+                                    for (d, &s) in dst.iter_mut().zip(src) {
+                                        *d = !s;
+                                    }
+                                } else {
+                                    dst.copy_from_slice(src);
+                                }
+                                return;
+                            }
+                            for (i, dst) in span.pixels.iter_mut().enumerate() {
+                                let x = x0 + i as i32;
+                                if x < 0 || x >= *width {
+                                    continue;
+                                }
+                                let raw = pixels[row + x as usize];
+                                let luma = if *invert { !raw } else { raw };
+                                if span.coverage == 255 {
+                                    dst.0 = luma;
+                                } else {
+                                    let a = u16::from(span.coverage);
+                                    let inv = 255 - a;
+                                    dst.0 = ((u16::from(luma) * a + u16::from(dst.0) * inv + 127) / 255) as u8;
+                                }
+                            }
+                        });
+                    },
+                );
+            });
+        });
+    }
 }

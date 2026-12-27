@@ -8,47 +8,73 @@ use std::{
     fmt::Write,
     fs,
     path::{Path, PathBuf},
+    ptr::NonNull,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blit::Paint;
 use blit_cpu::{PixelBuffer, Renderer, RendererConfig, Scanline};
-use blit_gui::{path::FramePath, rectangle::FrameRectangle, text::FrameText};
 
 #[cfg(all(target_os = "linux", target_arch = "arm"))]
 pub use self::kindle::run;
 #[cfg(not(all(target_os = "linux", target_arch = "arm")))]
 pub use self::sim::run;
 use crate::{
-    comic::{DecodeJob, DecodeWorker},
+    comic::DecodeWorker,
     font::FontdueText,
     pixel::{Gray8, GrayPage},
 };
 
-/// single platform context trait implemented directly by kindle, sim, or test contexts
-pub trait Context:
-    blit::Context<Scalar = f32>
-    + blit::HasFrameStore
-    + blit_gui::Context
-    + Paint<FrameRectangle>
-    + Paint<FrameText>
-    + Paint<FramePath>
-    + Paint<GrayPage>
-{
-    fn brightness(&self) -> u8;
-    fn set_brightness(&mut self, value: u8);
-    fn auto_brightness(&self) -> Option<bool>;
-    fn set_auto_brightness(&mut self, enabled: bool);
-    fn warmth(&self) -> u8;
-    fn set_warmth(&mut self, value: u8);
-    fn battery(&self) -> Option<(u8, bool)>;
-    fn settings(&mut self) -> &mut Settings;
-    fn worker(&self) -> &DecodeWorker;
-    fn submit_image(&self, job: DecodeJob) {
-        self.worker().submit(job, false);
+pub type Platform = Renderer<DirectBuffer, Scanline>;
+
+/// direct stride aware 8bpp buffer over a caller owned pixel allocation or mmap'd framebuffer
+pub struct DirectBuffer {
+    ptr: NonNull<Gray8>,
+    width: usize,
+    height: usize,
+    stride: usize,
+}
+
+impl PixelBuffer for DirectBuffer {
+    type Pixel = Gray8;
+
+    fn width(&self) -> usize {
+        self.width
     }
-    fn request_full_flash(&mut self) {}
-    fn quit(&mut self);
+
+    fn height(&self) -> usize {
+        self.height
+    }
+
+    fn line_mut(&mut self, line: usize) -> &mut [Gray8] {
+        assert!(line < self.height);
+        // safety: caller guarantees ptr covers height * stride bytes and Gray8 is transparent over u8
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr().add(line * self.stride), self.width) }
+    }
+}
+
+pub struct Context {
+    pub renderer: Platform,
+    pub worker: &'static DecodeWorker,
+    pub settings: Settings,
+    pub brightness: u8,
+    pub auto_brightness: Option<bool>,
+    pub warmth: u8,
+    pub battery: Option<(u8, bool)>,
+    pub full_flash: bool,
+    pub should_quit: bool,
+}
+
+impl blit::Context for Context {
+    type Scalar = f32;
+    type Platform = Platform;
+
+    fn platform(&self) -> &Platform {
+        &self.renderer
+    }
+
+    fn platform_mut(&mut self) -> &mut Platform {
+        &mut self.renderer
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,19 +260,29 @@ pub fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn new_renderer<B: PixelBuffer<Pixel = Gray8>>(
-    buf: B,
+/// safety: ptr must stay valid and writable for at least height * stride bytes while used
+unsafe fn new_renderer(
+    ptr: NonNull<u8>,
+    width: usize,
+    height: usize,
+    stride: usize,
     font_path: Option<&Path>,
-) -> Result<Renderer<B, Scanline>, String> {
+) -> Result<Platform, String> {
     let text = FontdueText::load(font_path)?;
     let config = RendererConfig {
         damage_tile_size: 32,
         glyph_cache_capacity: 2 * 1024 * 1024,
     };
+    let buf = DirectBuffer {
+        ptr: ptr.cast(),
+        width,
+        height,
+        stride,
+    };
     Ok(Renderer::new(buf, Box::new(text), config).strategy(Scanline::default()))
 }
 
-fn blit_cover<B: PixelBuffer<Pixel = Gray8>>(buf: &mut B, cover: &GrayPage) {
+fn blit_cover(buf: &mut DirectBuffer, cover: &GrayPage) {
     for y in 0..buf.height() {
         buf.line_mut(y).fill(Gray8(255));
     }

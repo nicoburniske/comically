@@ -2,210 +2,20 @@ mod fb;
 mod input;
 
 use std::{
-    cell::Cell,
     process::Command,
-    ptr::NonNull,
     sync::mpsc,
     time::{Duration, Instant},
 };
 
-use blit::{LogicalRect, LogicalSize, Paint, Slop, Tree, Ui, input::Input};
-use blit_cpu::{PixelBuffer, Renderer, Scanline};
+use blit::{LogicalSize, Slop, Tree, Ui, input::Input};
+use blit_cpu::PixelBuffer;
 
 use self::{
     fb::{KindleFb, Waveform},
     input::{TouchCalibration, TouchInput},
 };
 use super::{Context, Settings, blit_cover, new_renderer};
-use crate::{
-    Cli,
-    app::App,
-    comic::DecodeWorker,
-    pixel::{Gray8, GrayPage, paint_gray_page},
-};
-
-/// direct stride aware 8bpp buffer over mmap'd /dev/fb0
-struct DirectBuffer {
-    ptr: NonNull<Gray8>,
-    width: usize,
-    height: usize,
-    stride: usize,
-}
-
-impl DirectBuffer {
-    /// safety: ptr must stay valid and writable for at least height * stride bytes while used
-    unsafe fn new(ptr: NonNull<u8>, width: usize, height: usize, stride: usize) -> Self {
-        Self {
-            ptr: ptr.cast(),
-            width,
-            height,
-            stride,
-        }
-    }
-}
-
-impl PixelBuffer for DirectBuffer {
-    type Pixel = Gray8;
-
-    fn width(&self) -> usize {
-        self.width
-    }
-
-    fn height(&self) -> usize {
-        self.height
-    }
-
-    fn line_mut(&mut self, line: usize) -> &mut [Gray8] {
-        assert!(line < self.height);
-        // safety: caller guarantees ptr covers height * stride bytes and Gray8 is transparent over u8
-        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr().add(line * self.stride), self.width) }
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct BatteryCache {
-    at: Option<Instant>,
-    reading: Option<(u8, bool)>,
-}
-
-struct KindleContext {
-    renderer: Renderer<DirectBuffer, Scanline>,
-    worker: &'static DecodeWorker,
-    brightness: u8,
-    auto_brightness: Option<bool>,
-    warmth: u8,
-    battery_cache: Cell<BatteryCache>,
-    settings: Settings,
-    full_flash: bool,
-    should_quit: bool,
-}
-
-impl blit::Context for KindleContext {
-    type Scalar = f32;
-}
-
-impl blit::HasFrameStore for KindleContext {
-    fn store(&self) -> &blit::FrameStore {
-        self.renderer.store()
-    }
-
-    fn store_mut(&mut self) -> blit::FrameStoreMut<'_> {
-        self.renderer.store_mut()
-    }
-}
-
-impl blit_gui::Context for KindleContext {
-    fn text(&mut self) -> &mut dyn blit_gui::text::TextSystem {
-        self.renderer.text()
-    }
-}
-
-impl<T> Paint<T> for KindleContext
-where
-    Renderer<DirectBuffer, Scanline>: Paint<T, Scalar = f32>,
-{
-    fn paint(&mut self, bounds: LogicalRect, command: &T) {
-        self.renderer.paint(bounds, command);
-    }
-}
-
-impl Paint<GrayPage> for KindleContext {
-    fn paint(&mut self, bounds: LogicalRect, command: &GrayPage) {
-        paint_gray_page(&mut self.renderer, bounds, command, self.settings.dark_mode);
-    }
-}
-
-impl Context for KindleContext {
-    fn brightness(&self) -> u8 {
-        self.brightness
-    }
-
-    fn set_brightness(&mut self, value: u8) {
-        let next = value.min(24);
-        if next != self.brightness {
-            self.brightness = next;
-            lipc_set_int("com.lab126.powerd", "flIntensity", i32::from(self.brightness));
-        }
-    }
-
-    fn auto_brightness(&self) -> Option<bool> {
-        self.auto_brightness
-    }
-
-    fn set_auto_brightness(&mut self, enabled: bool) {
-        if self.auto_brightness != Some(enabled) {
-            self.auto_brightness = Some(enabled);
-            lipc_set_int("com.lab126.powerd", "flAuto", i32::from(enabled));
-            if let Some(b) = lipc_get_u8("com.lab126.powerd", "flIntensity") {
-                self.brightness = b.min(24);
-            }
-        }
-    }
-
-    fn warmth(&self) -> u8 {
-        self.warmth
-    }
-
-    fn set_warmth(&mut self, value: u8) {
-        let next = value.min(24);
-        if next != self.warmth {
-            self.warmth = next;
-            lipc_set_int("com.lab126.powerd", "currentAmberLevel", i32::from(self.warmth));
-        }
-    }
-
-    fn battery(&self) -> Option<(u8, bool)> {
-        let cached = self.battery_cache.get();
-        if cached.at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
-            return cached.reading;
-        }
-        let mut pct = None;
-        let mut charging = false;
-        if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if pct.is_none() {
-                    pct = std::fs::read_to_string(path.join("capacity"))
-                        .ok()
-                        .and_then(|s| s.trim().parse::<u8>().ok());
-                }
-                if !charging {
-                    let status_charging = std::fs::read_to_string(path.join("status"))
-                        .ok()
-                        .is_some_and(|s| s.trim().eq_ignore_ascii_case("charging"));
-                    let flag_charging = std::fs::read_to_string(path.join("charging"))
-                        .ok()
-                        .is_some_and(|s| s.trim() == "1");
-                    charging = status_charging || flag_charging;
-                }
-            }
-        }
-        let fresh = pct
-            .or_else(|| lipc_get_u8("com.lab126.powerd", "battLevel"))
-            .map(|p| (p, charging));
-        self.battery_cache.set(BatteryCache {
-            at: Some(Instant::now()),
-            reading: fresh,
-        });
-        fresh
-    }
-
-    fn settings(&mut self) -> &mut Settings {
-        &mut self.settings
-    }
-
-    fn worker(&self) -> &DecodeWorker {
-        self.worker
-    }
-
-    fn request_full_flash(&mut self) {
-        self.full_flash = true;
-    }
-
-    fn quit(&mut self) {
-        self.should_quit = true;
-    }
-}
+use crate::{Cli, app::App, comic::DecodeWorker, pixel::Gray8};
 
 fn lipc_get_u8(service: &str, prop: &str) -> Option<u8> {
     let out = std::process::Command::new("lipc-get-prop")
@@ -248,15 +58,15 @@ pub fn run(cli: Cli) -> Result<(), String> {
     .map_err(|e| format!("touch open failed: {e}"))?;
 
     // safety: fb stays alive for the entire duration of run
-    let direct_fb = unsafe {
-        DirectBuffer::new(
+    let renderer = unsafe {
+        new_renderer(
             fb.ptr(),
             info.width as usize,
             info.height as usize,
             info.stride as usize,
-        )
+            cli.font_path.as_deref(),
+        )?
     };
-    let renderer = new_renderer(direct_fb, cli.font_path.as_deref())?;
     let settings = Settings::load(cli.comics_dir, cli.state_file.as_deref());
     let initial_dir = settings.dir.clone();
     let wake_fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
@@ -264,17 +74,21 @@ pub fn run(cli: Cli) -> Result<(), String> {
         return Err(format!("eventfd failed: {}", std::io::Error::last_os_error()));
     }
     let worker = DecodeWorker::spawn((info.width, info.height), move || wake_eventfd(wake_fd));
-    let mut cx = KindleContext {
+    let mut cx = Context {
         renderer,
         worker,
-        brightness: lipc_get_u8("com.lab126.powerd", "flIntensity").unwrap_or(12),
-        auto_brightness: lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0),
-        warmth: lipc_get_u8("com.lab126.powerd", "currentAmberLevel").unwrap_or(0),
-        battery_cache: Cell::new(BatteryCache::default()),
         settings,
+        brightness: lipc_get_u8("com.lab126.powerd", "flIntensity").unwrap_or(12).min(24),
+        auto_brightness: lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0),
+        warmth: lipc_get_u8("com.lab126.powerd", "currentAmberLevel").unwrap_or(0).min(24),
+        battery: None,
         full_flash: true,
         should_quit: false,
     };
+    let mut hw_brightness = cx.brightness;
+    let mut hw_auto = cx.auto_brightness;
+    let mut hw_warmth = cx.warmth;
+    let mut last_battery_poll: Option<Instant> = None;
 
     let (power_tx, power_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -336,9 +150,12 @@ pub fn run(cli: Cli) -> Result<(), String> {
                     sleeping = false;
                     if let Some(b) = lipc_get_u8("com.lab126.powerd", "flIntensity") {
                         cx.brightness = b.min(24);
+                        hw_brightness = cx.brightness;
                     }
                     cx.auto_brightness = lipc_get_u8("com.lab126.powerd", "flAuto").map(|v| v != 0);
-                    cx.request_full_flash();
+                    hw_auto = cx.auto_brightness;
+                    cx.full_flash = true;
+                    last_battery_poll = None;
                     last_activity_poke = Instant::now();
                     pending_input = Input::None;
                 }
@@ -346,6 +163,34 @@ pub fn run(cli: Cli) -> Result<(), String> {
         }
 
         if !sleeping {
+            if last_battery_poll.is_none_or(|t| t.elapsed() >= Duration::from_secs(30)) {
+                let mut pct = None;
+                let mut charging = false;
+                if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if pct.is_none() {
+                            pct = std::fs::read_to_string(path.join("capacity"))
+                                .ok()
+                                .and_then(|s| s.trim().parse::<u8>().ok());
+                        }
+                        if !charging {
+                            let status_charging = std::fs::read_to_string(path.join("status"))
+                                .ok()
+                                .is_some_and(|s| s.trim().eq_ignore_ascii_case("charging"));
+                            let flag_charging = std::fs::read_to_string(path.join("charging"))
+                                .ok()
+                                .is_some_and(|s| s.trim() == "1");
+                            charging = status_charging || flag_charging;
+                        }
+                    }
+                }
+                cx.battery = pct
+                    .or_else(|| lipc_get_u8("com.lab126.powerd", "battLevel"))
+                    .map(|p| (p, charging));
+                last_battery_poll = Some(Instant::now());
+            }
+
             app.drain_decoded(cx.worker);
             let mut prev_dark = cx.settings.dark_mode;
             cx.renderer.reset_frame();
@@ -353,7 +198,7 @@ pub fn run(cli: Cli) -> Result<(), String> {
                 &mut cx,
                 start.elapsed(),
                 pending_input,
-                |ui: Ui<'_, KindleContext>| app.build(ui),
+                |ui: Ui<'_, Context>| app.build(ui),
             );
             tree.layout(&mut cx);
 
@@ -366,9 +211,29 @@ pub fn run(cli: Cli) -> Result<(), String> {
                     &mut cx,
                     start.elapsed(),
                     Input::None,
-                    |ui: Ui<'_, KindleContext>| app.build(ui),
+                    |ui: Ui<'_, Context>| app.build(ui),
                 );
                 tree.layout(&mut cx);
+            }
+
+            if cx.auto_brightness != hw_auto {
+                hw_auto = cx.auto_brightness;
+                if let Some(enabled) = hw_auto {
+                    lipc_set_int("com.lab126.powerd", "flAuto", i32::from(enabled));
+                    if let Some(b) = lipc_get_u8("com.lab126.powerd", "flIntensity") {
+                        cx.brightness = b.min(24);
+                        hw_brightness = cx.brightness;
+                        tree.request_frame();
+                    }
+                }
+            }
+            if cx.brightness != hw_brightness {
+                hw_brightness = cx.brightness;
+                lipc_set_int("com.lab126.powerd", "flIntensity", i32::from(hw_brightness));
+            }
+            if cx.warmth != hw_warmth {
+                hw_warmth = cx.warmth;
+                lipc_set_int("com.lab126.powerd", "currentAmberLevel", i32::from(hw_warmth));
             }
 
             let full_flash = std::mem::take(&mut cx.full_flash);

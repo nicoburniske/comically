@@ -100,12 +100,12 @@ impl Reader {
         }
     }
 
-    fn go_to_page<C: Context>(&mut self, target: usize, cx: &mut C) -> bool {
+    fn go_to_page(&mut self, target: usize, cx: &mut Context) -> bool {
         if target == self.page_index {
             return false;
         }
         let Some((page, _)) = self.pages.try_get_or_insert(target, |idx| {
-            cx.worker()
+            cx.worker
                 .decode_page_sync(&self.source, idx, self.opts, None)
                 .ok()
                 .map(|p| (idx, p))
@@ -115,20 +115,15 @@ impl Reader {
         self.current = Some(page.clone());
         self.pages.trim_to_weight();
         self.page_index = target;
-        cx.settings().progress.insert(self.path.clone(), self.progress());
-        self.prefetch_neighbors(cx.worker());
+        cx.settings.progress.insert(self.path.clone(), self.progress());
+        self.prefetch_neighbors(cx.worker);
         true
     }
 
-    pub fn build<C: Context>(
-        &mut self,
-        mut ui: Ui<'_, C>,
-        state: &mut super::State,
-        (swipe, vswipe): (i8, i8),
-    ) -> bool {
+    pub fn build(&mut self, mut ui: Ui<'_, Context>, state: &mut super::State, (swipe, vswipe): (i8, i8)) -> bool {
         let screen = ui.screen();
         let (rtl, flash_interval, panel_zoom_ms, opts) = {
-            let s = ui.context_mut().settings();
+            let s = &ui.context().settings;
             (
                 s.rtl,
                 s.flash_interval,
@@ -144,18 +139,15 @@ impl Reader {
         };
         if self.current.is_none() || self.opts != opts {
             self.opts = opts;
-            ui.context_mut().worker().clear_queue();
+            let worker = ui.context().worker;
+            worker.clear_queue();
             self.pages = DeferredCache::new(PageWeight, PAGE_CACHE_BYTES);
             self.zoomed = None;
-            if let Ok(page) = ui
-                .context_mut()
-                .worker()
-                .decode_page_sync(&self.source, self.page_index, opts, None)
-            {
+            if let Ok(page) = worker.decode_page_sync(&self.source, self.page_index, opts, None) {
                 self.current = Some(page.clone());
                 self.pages.get_or_insert(self.page_index, |k| (k, page));
             }
-            self.prefetch_neighbors(ui.context_mut().worker());
+            self.prefetch_neighbors(worker);
         }
 
         if let Some(grid) = self.grid.as_mut() {
@@ -240,13 +232,16 @@ impl Reader {
                                 let path = self.path.clone();
                                 let source = self.source.clone();
                                 slot.paint(move |cx, area| {
-                                    cx.context_mut().submit_image(DecodeJob::GridThumb {
-                                        path: path.clone(),
-                                        source: source.clone(),
-                                        index: idx,
-                                        w: (area.width.floor() as u32).max(1),
-                                        h: (area.height.floor() as u32).max(1),
-                                    });
+                                    cx.context().worker.submit(
+                                        DecodeJob::GridThumb {
+                                            path: path.clone(),
+                                            source: source.clone(),
+                                            index: idx,
+                                            w: (area.width.floor() as u32).max(1),
+                                            h: (area.height.floor() as u32).max(1),
+                                        },
+                                        false,
+                                    );
                                 });
                             }
                         }
@@ -342,22 +337,22 @@ impl Reader {
 
             if picked_page.is_some() || close_grid {
                 self.grid = None;
-                backdrop.context_mut().worker().clear_queue();
+                backdrop.context().worker.clear_queue();
                 if let Some(idx) = picked_page
                     && self.go_to_page(idx, backdrop.context_mut())
                 {
                     self.turns_since_flash = 0;
                 } else {
-                    self.prefetch_neighbors(backdrop.context_mut().worker());
+                    self.prefetch_neighbors(backdrop.context().worker);
                 }
-                backdrop.context_mut().request_full_flash();
+                backdrop.context_mut().full_flash = true;
             } else if let Some(next) = next_sheet {
-                backdrop.context_mut().worker().clear_queue();
+                backdrop.context().worker.clear_queue();
                 if let Some(grid) = &mut self.grid {
                     grid.thumbs.retain(|_, v| v.is_some());
                     grid.sheet = next;
                 }
-                backdrop.context_mut().request_full_flash();
+                backdrop.context_mut().full_flash = true;
             }
             return true;
         }
@@ -401,8 +396,8 @@ impl Reader {
                 let u = ((pos.x - ox) / page.width.max(1) as f32).clamp(0.0, 1.0);
                 let v = ((pos.y - oy) / page.height.max(1) as f32).clamp(0.0, 1.0);
                 if let Ok(panel) = ui
-                    .context_mut()
-                    .worker()
+                    .context()
+                    .worker
                     .decode_page_sync(&self.source, self.page_index, opts, Some((u, v)))
                 {
                     self.zoomed = Some(panel);
@@ -448,7 +443,7 @@ impl Reader {
                 && self.turns_since_flash >= interval
             {
                 self.turns_since_flash = 0;
-                ui.context_mut().request_full_flash();
+                ui.context_mut().full_flash = true;
             }
             return true;
         }
@@ -558,33 +553,34 @@ impl Reader {
                 }
                 let dir_label = if rtl { "RTL" } else { "LTR" };
                 if Button::new().label(dir_label).inverted(rtl).build(bar.child().ui()) {
-                    bar.context_mut().settings().rtl = !rtl;
+                    bar.context_mut().settings.rtl = !rtl;
                 }
             }
         }
 
         if close_book {
-            ui.context_mut().request_full_flash();
+            ui.context_mut().full_flash = true;
             return false;
         }
         if open_grid {
             self.hud_open = false;
             self.scrub_preview = None;
-            ui.context_mut().worker().clear_queue();
+            ui.context().worker.clear_queue();
             self.grid = Some(PageGrid {
                 sheet: self.page_index / GRID_PAGES,
                 scrub: None,
                 thumbs: HashMap::new(),
             });
-            if ui.context_mut().settings().dark_mode {
-                ui.context_mut().request_full_flash();
+            let cx = ui.context_mut();
+            if cx.settings.dark_mode {
+                cx.full_flash = true;
             }
             return true;
         }
         if force_flash {
             self.turns_since_flash = 0;
             self.hud_open = false;
-            ui.context_mut().request_full_flash();
+            ui.context_mut().full_flash = true;
             return true;
         }
         if toggle_hud {
@@ -631,7 +627,7 @@ impl Reader {
                 && self.turns_since_flash >= interval
             {
                 self.turns_since_flash = 0;
-                ui.context_mut().request_full_flash();
+                ui.context_mut().full_flash = true;
             }
         }
         true
@@ -652,8 +648,8 @@ impl Scale<usize, GrayPage> for PageWeight {
     }
 }
 
-fn scrub_bar<C: Context>(
-    ui: Ui<'_, C>,
+fn scrub_bar(
+    ui: Ui<'_, Context>,
     max_idx: usize,
     current: usize,
     preview: &mut Option<usize>,

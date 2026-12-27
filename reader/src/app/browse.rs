@@ -122,21 +122,21 @@ impl Browse {
         self.status = None;
     }
 
-    fn set_page<C: Context>(&mut self, next: usize, cx: &mut C) {
-        cx.worker().clear_queue();
+    fn set_page(&mut self, next: usize, cx: &mut Context) {
+        cx.worker.clear_queue();
         self.retain_loaded_thumbs();
         match self.tab {
             Tab::Library => self.page = next,
             Tab::History => self.history_page = next,
         }
-        cx.request_full_flash();
+        cx.full_flash = true;
     }
 
-    pub fn build<C: Context>(&mut self, ui: Ui<'_, C>, swipe: i8) -> Option<BrowseEntry> {
+    pub fn build(&mut self, ui: Ui<'_, Context>, swipe: i8) -> Option<BrowseEntry> {
         let mut page = ui
             .layout(flex::column().align(Align::Stretch))
             .pad(Sides::xy(56.0, 48.0));
-        let mut view = page.context_mut().settings().view;
+        let mut view = page.context().settings.view;
         let center_v = TextOptions::new().vertical_align(VerticalAlign::Center);
         let ellipsis = TextOptions::new().overflow(TextOverflow::Ellipsis);
 
@@ -155,18 +155,19 @@ impl Browse {
                     self.tab,
                 ) && tab != self.tab
                 {
-                    row.context_mut().worker().clear_queue();
+                    let cx = row.context_mut();
+                    cx.worker.clear_queue();
                     self.retain_loaded_thumbs();
                     self.tab = tab;
                     if tab == Tab::History {
                         self.history_dirty = true;
                     }
-                    row.context_mut().request_full_flash();
+                    cx.full_flash = true;
                 }
 
                 if self.tab == Tab::History && self.history_dirty {
                     self.history_entries.clear();
-                    for (path, &prog) in &row.context_mut().settings().progress {
+                    for (path, &prog) in &row.context().settings.progress {
                         if prog.last_read == 0 || !path.exists() {
                             continue;
                         }
@@ -208,13 +209,15 @@ impl Browse {
                                 LibraryView::List => LibraryView::Grid,
                                 LibraryView::Grid => LibraryView::List,
                             };
-                            actions.context_mut().settings().view = view;
-                            actions.context_mut().request_full_flash();
+                            let cx = actions.context_mut();
+                            cx.settings.view = view;
+                            cx.full_flash = true;
                         }
                         if Button::new().icon(Glyph::Refresh).kind(ButtonKind::Large).build(actions.child().ui()) {
                             let dir = self.dir.clone();
-                            self.set_dir(dir, actions.context_mut().worker());
-                            actions.context_mut().request_full_flash();
+                            let cx = actions.context_mut();
+                            self.set_dir(dir, cx.worker);
+                            cx.full_flash = true;
                         }
                     }
                     Tab::History => {
@@ -265,12 +268,13 @@ impl Browse {
                             {
                                 let prev = self.dir.clone();
                                 let per_page = if view == LibraryView::Grid { GRID_ITEMS } else { LIST_ITEMS };
-                                self.set_dir(parent.clone(), back.context_mut().worker());
+                                let cx = back.context_mut();
+                                self.set_dir(parent.clone(), cx.worker);
                                 if let Some(pos) = self.entries.iter().position(|e| e.path == prev) {
                                     self.page = pos / per_page;
                                 }
-                                back.context_mut().settings().dir = parent;
-                                back.context_mut().request_full_flash();
+                                cx.settings.dir = parent;
+                                cx.full_flash = true;
                             }
                         }
                         let n = self.entries.len();
@@ -302,7 +306,7 @@ impl Browse {
                         {
                             self.history_filter = filter;
                             self.history_page = 0;
-                            bar.context_mut().request_full_flash();
+                            bar.context_mut().full_flash = true;
                         }
                         let n = self
                             .history_entries
@@ -384,7 +388,7 @@ impl Browse {
                 for idx in start..end {
                     let entry = &self.entries[idx];
                     let (thumb, need_thumb) = lookup_thumb(&mut self.grid_thumbs, entry);
-                    let prog = grid.context_mut().settings().progress.get(&entry.path).copied();
+                    let prog = grid.context().settings.progress.get(&entry.path).copied();
                     let mut tile = grid.child().key(Scope::ROOT, idx).ui();
                     let press = tile.interact(interact::press());
                     let held = tile.interact(interact::long_press().duration(0.45)).activated;
@@ -457,7 +461,7 @@ impl Browse {
                         for (slot, idx) in (start..end).enumerate() {
                             let entry = &self.entries[idx];
                             let (thumb, need_thumb) = lookup_thumb(&mut self.row_thumbs, entry);
-                            let prog = list.context_mut().settings().progress.get(&entry.path).copied();
+                            let prog = list.context().settings.progress.get(&entry.path).copied();
                             let (clicked, held, mut row) = item_row(
                                 list.child().key(Scope::ROOT, idx).ui(),
                                 slot + 1 < per_page,
@@ -651,19 +655,20 @@ impl Browse {
                         .item(flex::item().height(sz::RULE))
                         .insert(Rectangle::new().background(color::RULE));
                     if Button::new().label("CLEAR").inverted(true).build(card.child().ui()) {
-                        for prog in card.context_mut().settings().progress.values_mut() {
+                        let cx = card.context_mut();
+                        for prog in cx.settings.progress.values_mut() {
                             prog.last_read = 0;
                         }
                         self.modal = None;
                         self.history_dirty = true;
                         self.history_page = 0;
-                        card.context_mut().request_full_flash();
+                        cx.full_flash = true;
                     } else if Button::new().label("CANCEL").build(card.child().ui()) || backdrop {
                         self.modal = None;
                     }
                 }
                 Modal::Item { entry, confirm_delete } => {
-                    let prog = page.context_mut().settings().progress.get(&entry.path).copied();
+                    let prog = page.context().settings.progress.get(&entry.path).copied();
                     let is_read = prog.is_some_and(BookProgress::is_read);
                     let (backdrop, mut card) = modal_card(page.child().ui());
                     let muted = text(sz::TEXT_XS, color::MUTED);
@@ -702,10 +707,10 @@ impl Browse {
                             match res {
                                 Ok(()) => {
                                     eprintln!("delete: {}", entry.path.display());
-                                    let s = card.context_mut().settings();
-                                    s.progress.retain(|p, _| !p.starts_with(&entry.path));
-                                    if s.last_book.as_ref().is_some_and(|p| p.starts_with(&entry.path)) {
-                                        s.last_book = None;
+                                    let cx = card.context_mut();
+                                    cx.settings.progress.retain(|p, _| !p.starts_with(&entry.path));
+                                    if cx.settings.last_book.as_ref().is_some_and(|p| p.starts_with(&entry.path)) {
+                                        cx.settings.last_book = None;
                                     }
                                     self.grid_thumbs.remove(&entry.path);
                                     self.row_thumbs.remove(&entry.path);
@@ -713,7 +718,7 @@ impl Browse {
                                     self.page =
                                         self.page.min(self.entries.len().div_ceil(per_page).saturating_sub(1));
                                     self.history_dirty = true;
-                                    card.context_mut().request_full_flash();
+                                    cx.full_flash = true;
                                 }
                                 Err(err) => {
                                     eprintln!("delete failed: {}: {err}", entry.path.display());
@@ -732,7 +737,7 @@ impl Browse {
                         if !is_folder {
                             let label = if is_read { "MARK AS UNREAD" } else { "MARK AS READ" };
                             if Button::new().label(label).inverted(!is_read).build(card.child().ui()) {
-                                let s = card.context_mut().settings();
+                                let s = &mut card.context_mut().settings;
                                 if is_read {
                                     s.progress.remove(&entry.path);
                                 } else {
@@ -754,7 +759,7 @@ impl Browse {
                         if prog.is_some_and(|p| p.last_read > 0)
                             && Button::new().label("REMOVE FROM HISTORY").build(card.child().ui())
                         {
-                            if let Some(p) = card.context_mut().settings().progress.get_mut(&entry.path) {
+                            if let Some(p) = card.context_mut().settings.progress.get_mut(&entry.path) {
                                 p.last_read = 0;
                             }
                             self.modal = None;
@@ -764,7 +769,7 @@ impl Browse {
                             && !is_read
                             && Button::new().label("RESET PROGRESS").build(card.child().ui())
                         {
-                            card.context_mut().settings().progress.remove(&entry.path);
+                            card.context_mut().settings.progress.remove(&entry.path);
                             self.modal = None;
                             self.history_dirty = true;
                         }
@@ -791,15 +796,16 @@ impl Browse {
                 });
                 return None;
             }
+            let cx = page.context_mut();
             return match entry.kind {
                 EntryKind::Folder => {
-                    self.set_dir(entry.path.clone(), page.context_mut().worker());
-                    page.context_mut().settings().dir = entry.path;
-                    page.context_mut().request_full_flash();
+                    self.set_dir(entry.path.clone(), cx.worker);
+                    cx.settings.dir = entry.path;
+                    cx.full_flash = true;
                     None
                 }
                 EntryKind::ImageFolder | EntryKind::Cbz => {
-                    page.context_mut().request_full_flash();
+                    cx.full_flash = true;
                     Some(entry)
                 }
             };
@@ -838,21 +844,24 @@ fn lookup_thumb(
     }
 }
 
-fn submit_cover<C: Context>(slot: &mut Ui<'_, C>, entry: &BrowseEntry, small: bool) {
+fn submit_cover(slot: &mut Ui<'_, Context>, entry: &BrowseEntry, small: bool) {
     let entry = entry.clone();
     slot.paint(move |cx, area| {
-        let cache_dir = cx.context_mut().settings().cache_dir.clone();
-        cx.context_mut().submit_image(DecodeJob::CoverThumb {
-            entry: entry.clone(),
-            w: (area.width.floor() as u32).max(1),
-            h: (area.height.floor() as u32).max(1),
-            small,
-            cache_dir,
-        });
+        let cx = cx.context();
+        cx.worker.submit(
+            DecodeJob::CoverThumb {
+                entry: entry.clone(),
+                w: (area.width.floor() as u32).max(1),
+                h: (area.height.floor() as u32).max(1),
+                small,
+                cache_dir: cx.settings.cache_dir.clone(),
+            },
+            false,
+        );
     });
 }
 
-fn segments<C: Context, T: Copy + PartialEq>(ui: Ui<'_, C>, items: &[(&str, T)], active: T) -> Option<T> {
+fn segments<T: Copy + PartialEq>(ui: Ui<'_, Context>, items: &[(&str, T)], active: T) -> Option<T> {
     let mut picked = None;
     let mut group = ui.layout(flex::row().gap(sz::BORDER).align(Align::Stretch)).pad(sz::BORDER);
     group.insert(Rectangle::new().background(color::FG));
@@ -870,13 +879,13 @@ fn segments<C: Context, T: Copy + PartialEq>(ui: Ui<'_, C>, items: &[(&str, T)],
 }
 
 /// whether the row was clicked or held, and the row to fill after its thumbnail
-fn item_row<'a, C: Context>(
-    ui: Ui<'a, C>,
+fn item_row<'a>(
+    ui: Ui<'a, Context>,
     divider: bool,
     thumb: Option<GrayPage>,
     need_thumb: bool,
     entry: &BrowseEntry,
-) -> (bool, bool, blit::Container<'a, C, flex::Layout<f32>>) {
+) -> (bool, bool, blit::Container<'a, Context, flex::Layout<f32>>) {
     let mut cell = ui.layout(flex::column().align(Align::Stretch)).pad(Sides {
         bottom: if divider { sz::RULE } else { 0.0 },
         ..Sides::all(0.0)

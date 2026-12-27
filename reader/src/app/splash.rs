@@ -42,7 +42,7 @@ impl Splash {
     }
 
     /// returns true once the splash finishes or is dismissed by a tap
-    pub fn build<C: Context>(&mut self, mut ui: Ui<'_, C>) -> bool {
+    pub fn build(&mut self, mut ui: Ui<'_, Context>) -> bool {
         let tick = ui.interval(0.055).count();
         let dismissed = tick >= 34 || ui.interact(interact::press()).clicked;
         if dismissed {
@@ -73,7 +73,7 @@ impl Splash {
             let pw = cols * cell;
             let ph = rows * cell;
             let dark_invert =
-                cfg!(all(target_os = "linux", target_arch = "arm")) && ui.context_mut().settings().dark_mode;
+                cfg!(all(target_os = "linux", target_arch = "arm")) && ui.context().settings.dark_mode;
             let (bg_px, fg_px) = if dark_invert { (0u8, 255u8) } else { (255u8, 0u8) };
             let mut buf = vec![bg_px; pw * ph];
             let brightness = 0.04 + 0.96 * (f32::from(next_stage) / f32::from(REVEAL_STEPS));

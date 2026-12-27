@@ -44,7 +44,7 @@ blit::builder! {
 }
 
 impl Button<'_> {
-    pub fn build<C: Context>(self, mut ui: Ui<'_, C>) -> bool {
+    pub fn build(self, mut ui: Ui<'_, Context>) -> bool {
         let (bg_idle, text_size, bordered, hit, min) = match self.kind {
             ButtonKind::Default => (color::BG, sz::TEXT_SM, true, sz::HIT, Size::new(sz::BTN, sz::BTN)),
             ButtonKind::Large => (color::BG, sz::TEXT_SM, true, sz::HIT, Size::new(sz::BTN_LG, sz::BTN_LG)),
@@ -100,7 +100,7 @@ impl Button<'_> {
 }
 
 /// draggable slider track returning (ratio, released) while pressed or released
-pub fn slider<C: Context>(mut ui: Ui<'_, C>, ratio: f32, ticks: u32) -> Option<(f32, bool)> {
+pub fn slider(mut ui: Ui<'_, Context>, ratio: f32, ticks: u32) -> Option<(f32, bool)> {
     ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::BTN));
     let resp = ui.interact(interact::drag().on_press(true));
     let pos = (resp.active || resp.released)
@@ -125,11 +125,11 @@ struct SliderTrack {
     dragging: bool,
 }
 
-impl<C: Context> Content<C> for SliderTrack {
-    fn insert(self, ui: &mut Ui<'_, C>) {
+impl Content<Context> for SliderTrack {
+    fn insert(self, ui: &mut Ui<'_, Context>) {
         ui.fit(Fit::exact(Size::new(200.0, 78.0)));
         ui.paint(move |cx, area| {
-            let cx = cx.context_mut();
+            let cx = cx.platform_mut();
             let ratio = self.ratio.clamp(0.0, 1.0);
             let pad_x = 12.0;
             let track_x = area.x + pad_x;
@@ -180,7 +180,7 @@ impl<C: Context> Content<C> for SliderTrack {
     }
 }
 
-pub fn swipe<C: Context>(ui: &mut Ui<'_, C>) -> (i8, i8) {
+pub fn swipe(ui: &mut Ui<'_, Context>) -> (i8, i8) {
     let drag = ui.interact(interact::drag());
     let Some(contact) = drag.released.then(|| drag.contact.and_then(|id| ui.contact(id))).flatten() else {
         return (0, 0);
@@ -197,7 +197,7 @@ pub fn swipe<C: Context>(ui: &mut Ui<'_, C>) -> (i8, i8) {
 }
 
 /// dimmed backdrop over the whole screen, whether it was tapped, and the centered card to fill
-pub fn modal_card<'a, C: Context>(ui: Ui<'a, C>) -> (bool, blit::Container<'a, C, flex::Layout<f32>>) {
+pub fn modal_card(ui: Ui<'_, Context>) -> (bool, blit::Container<'_, Context, flex::Layout<f32>>) {
     let mut backdrop = ui.place(Id::ROOT, absolute::place().width(Sizing::full()).height(Sizing::full()));
     backdrop.parent(Id::ROOT).z_index(25);
     backdrop.insert(Rectangle::new().background(color::SCRIM));
@@ -221,14 +221,14 @@ pub struct UniformGrid {
     pub gap: f32,
 }
 
-impl<C: blit::Context<Scalar = f32>> blit::Layout<C> for UniformGrid {
+impl blit::Layout<Context> for UniformGrid {
     type Item = ();
 
-    fn fit(&self, _: &mut LayoutCx<'_, C>, _: Axis) -> Fit<f32> {
+    fn fit(&self, _: &mut LayoutCx<'_, Context>, _: Axis) -> Fit<f32> {
         Fit::ZERO
     }
 
-    fn distribute(&self, cx: &mut LayoutCx<'_, C>, axis: Axis, extent: f32) {
+    fn distribute(&self, cx: &mut LayoutCx<'_, Context>, axis: Axis, extent: f32) {
         let tracks = match axis {
             Axis::Horizontal => self.cols,
             Axis::Vertical => self.rows,

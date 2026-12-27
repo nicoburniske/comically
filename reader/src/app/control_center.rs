@@ -15,12 +15,11 @@ use super::{
 };
 use crate::platform::Context;
 
-pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
-    let brightness = ui.context_mut().brightness();
-    let auto_brightness = ui.context_mut().auto_brightness();
-    let warmth = ui.context_mut().warmth();
-    let battery = ui.context_mut().battery();
-    let dark_mode = ui.context_mut().settings().dark_mode;
+pub fn build(mut ui: Ui<'_, Context>, state: &mut super::State) {
+    let (brightness, auto_brightness, warmth, battery, dark_mode) = {
+        let cx = ui.context();
+        (cx.brightness, cx.auto_brightness, cx.warmth, cx.battery, cx.settings.dark_mode)
+    };
 
     // dimmed backdrop tap or swipe up closes shade
     ui.insert(Rectangle::new().background(color::SCRIM));
@@ -28,7 +27,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
     if ui.interact(interact::press()).clicked || swiped_up {
         state.controls_open = false;
         if dark_mode {
-            ui.context_mut().request_full_flash();
+            ui.context_mut().full_flash = true;
         }
     }
 
@@ -84,20 +83,21 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
         {
             let mut tiles = col.child().layout(flex::row().gap(sz::MD).align(Align::Stretch));
             if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Moon, "DARK MODE", dark_mode) {
-                tiles.context_mut().settings().dark_mode = !dark_mode;
-                tiles.context_mut().request_full_flash();
+                let cx = tiles.context_mut();
+                cx.settings.dark_mode = !dark_mode;
+                cx.full_flash = true;
             }
             if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Settings, "SETTINGS", false) {
-                tiles.context_mut().request_full_flash();
+                tiles.context_mut().full_flash = true;
                 state.controls_open = false;
                 state.overlay = super::Overlay::Settings;
             }
             if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Refresh, "REFRESH", false) {
-                tiles.context_mut().request_full_flash();
+                tiles.context_mut().full_flash = true;
                 state.controls_open = false;
             }
             if action_tile(tiles.child().item(flex::item().grow()).ui(), Glyph::Power, "QUIT", false) {
-                tiles.context_mut().quit();
+                tiles.context_mut().should_quit = true;
             }
         }
 
@@ -125,12 +125,12 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
             }
             let mut row = section.child().layout(flex::row().gap(sz::SM).align(Align::Center));
             if let Some(v) = slider(row.child().item(flex::item().grow()).ui(), brightness, 24) {
-                row.context_mut().set_brightness(v);
+                row.context_mut().brightness = v.min(24);
             }
             if let Some(enabled) = auto_brightness
                 && Button::new().label("AUTO").inverted(enabled).build(row.child().ui())
             {
-                row.context_mut().set_auto_brightness(!enabled);
+                row.context_mut().auto_brightness = Some(!enabled);
             }
         }
 
@@ -157,7 +157,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
                 );
             }
             if let Some(v) = slider(section.child().ui(), warmth, 24) {
-                section.context_mut().set_warmth(v);
+                section.context_mut().warmth = v.min(24);
             }
         }
 
@@ -176,7 +176,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State) {
         .insert(Rectangle::new().background(color::FG));
 }
 
-fn action_tile<C: Context>(mut ui: Ui<'_, C>, glyph: Glyph, label: &str, active: bool) -> bool {
+fn action_tile(mut ui: Ui<'_, Context>, glyph: Glyph, label: &str, active: bool) -> bool {
     ui.hit(Sides::all(sz::HIT_SM)).constrain(Constraints::new().height(sz::TILE));
     let press = ui.interact(interact::press());
     let (bg, fg) = if active ^ press.active {
@@ -197,7 +197,7 @@ fn action_tile<C: Context>(mut ui: Ui<'_, C>, glyph: Glyph, label: &str, active:
     press.clicked
 }
 
-fn slider<C: Context>(ui: Ui<'_, C>, value: u8, max: u8) -> Option<u8> {
+fn slider(ui: Ui<'_, Context>, value: u8, max: u8) -> Option<u8> {
     let mut updated = None;
     let mut row = ui.layout(flex::row().gap(sz::SM).align(Align::Center));
     if Button::new().label("-").kind(ButtonKind::Nudge).build(row.child().ui()) {

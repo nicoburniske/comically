@@ -18,10 +18,10 @@ use crate::{
     platform::{Context, Contrast, LibraryView},
 };
 
-pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &mut super::browse::Browse) {
+pub fn build(mut ui: Ui<'_, Context>, state: &mut super::State, browse: &mut super::browse::Browse) {
     let screen = ui.screen();
     let (rtl, view, flash_interval, dither, contrast, auto_crop, rotate_spreads, panel_zoom_ms, cache_files, cache_bytes) = {
-        let s = ui.context_mut().settings();
+        let s = &ui.context().settings;
         let (files, bytes) = *state
             .cache_stats
             .get_or_insert_with(|| thumb_cache_stats(s.cache_dir.as_deref()));
@@ -51,7 +51,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
             .item(flex::item().height(98.0))
             .layout(flex::row().gap(sz::SM).align(Align::Center).justify(Justify::SpaceBetween));
         if Button::new().label("BACK").icon(Glyph::Back).build(hdr.child().ui()) {
-            hdr.context_mut().request_full_flash();
+            hdr.context_mut().full_flash = true;
             state.cache_stats = None;
             state.overlay = super::Overlay::None;
         }
@@ -78,7 +78,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
     // 01 reading direction
     let rtl_idx = if rtl { 0 } else { 1 };
     if let Some(sel) = setting_row(page.child().ui(), "01", "READING DIRECTION", &["RTL", "LTR"], rtl_idx) {
-        page.context_mut().settings().rtl = sel == 0;
+        page.context_mut().settings.rtl = sel == 0;
     }
 
     // 02 library layout
@@ -87,7 +87,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         LibraryView::List => 1,
     };
     if let Some(sel) = setting_row(page.child().ui(), "02", "LIBRARY LAYOUT", &["GRID", "LIST"], view_idx) {
-        page.context_mut().settings().view = if sel == 0 { LibraryView::Grid } else { LibraryView::List };
+        page.context_mut().settings.view = if sel == 0 { LibraryView::Grid } else { LibraryView::List };
     }
 
     // 03 full flash interval
@@ -99,7 +99,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         _ => 1,
     };
     if let Some(sel) = setting_row(page.child().ui(), "03", "FULL FLASH EVERY", &["4", "6", "12", "OFF"], flash_idx) {
-        page.context_mut().settings().flash_interval = match sel {
+        page.context_mut().settings.flash_interval = match sel {
             0 => Some(4),
             1 => Some(6),
             2 => Some(12),
@@ -110,7 +110,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
     // 04 dithering
     let dither_idx = if dither { 0 } else { 1 };
     if let Some(sel) = setting_row(page.child().ui(), "04", "DITHERING", &["BAYER", "NONE"], dither_idx) {
-        page.context_mut().settings().dither = sel == 0;
+        page.context_mut().settings.dither = sel == 0;
     }
 
     // 05 contrast
@@ -120,7 +120,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         Contrast::High => 2,
     };
     if let Some(sel) = setting_row(page.child().ui(), "05", "CONTRAST", &["OFF", "AUTO", "HIGH"], contrast_idx) {
-        page.context_mut().settings().contrast = match sel {
+        page.context_mut().settings.contrast = match sel {
             1 => Contrast::Auto,
             2 => Contrast::High,
             _ => Contrast::Off,
@@ -130,13 +130,13 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
     // 06 auto crop
     let crop_idx = if auto_crop { 0 } else { 1 };
     if let Some(sel) = setting_row(page.child().ui(), "06", "AUTO CROP", &["ON", "OFF"], crop_idx) {
-        page.context_mut().settings().auto_crop = sel == 0;
+        page.context_mut().settings.auto_crop = sel == 0;
     }
 
     // 07 spreads
     let spread_idx = usize::from(rotate_spreads);
     if let Some(sel) = setting_row(page.child().ui(), "07", "SPREADS", &["FIT", "ROTATE"], spread_idx) {
-        page.context_mut().settings().rotate_spreads = sel == 1;
+        page.context_mut().settings.rotate_spreads = sel == 1;
     }
 
     // 08 panel zoom
@@ -147,7 +147,7 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
         None => 3,
     };
     if let Some(sel) = setting_row(page.child().ui(), "08", "PANEL ZOOM", &["0.3S", "0.5S", "0.7S", "OFF"], zoom_idx) {
-        page.context_mut().settings().panel_zoom_ms = match sel {
+        page.context_mut().settings.panel_zoom_ms = match sel {
             0 => Some(300),
             1 => Some(450),
             2 => Some(700),
@@ -183,8 +183,9 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
                 .options(TextOptions::new().vertical_align(VerticalAlign::Center)),
         );
         if Button::new().label("CLEAR").build(right.child().ui()) {
-            clear_thumb_cache(right.context_mut().settings().cache_dir.as_deref());
-            right.context_mut().worker().clear_queue();
+            let cx = right.context();
+            clear_thumb_cache(cx.settings.cache_dir.as_deref());
+            cx.worker.clear_queue();
             browse.clear_thumbs();
             state.cache_stats = Some((0, 0));
         }
@@ -228,8 +229,8 @@ pub fn build<C: Context>(mut ui: Ui<'_, C>, state: &mut super::State, browse: &m
     }
 }
 
-fn setting_row<C: Context>(
-    ui: Ui<'_, C>,
+fn setting_row(
+    ui: Ui<'_, Context>,
     num: &str,
     label: &str,
     options: &[&str],

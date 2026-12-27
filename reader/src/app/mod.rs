@@ -125,14 +125,14 @@ impl App {
         self.open_comic(&entry, start_page, worker);
     }
 
-    pub fn sleep_cover<C: Context>(&mut self, cx: &mut C) -> Option<GrayPage> {
+    pub fn sleep_cover(&mut self, cx: &mut Context) -> Option<GrayPage> {
         if let Some(reader) = &mut self.reader {
             if let Some((p, _)) = reader.pages.try_get_or_insert(0, |_| None) {
                 return Some(p.clone());
             }
-            return cx.worker().decode_page_sync(&reader.source, 0, reader.opts, None).ok();
+            return cx.worker.decode_page_sync(&reader.source, 0, reader.opts, None).ok();
         }
-        let path = cx.settings().last_book.clone()?;
+        let path = cx.settings.last_book.clone()?;
         let kind = if path.is_dir() {
             crate::comic::EntryKind::ImageFolder
         } else {
@@ -145,7 +145,7 @@ impl App {
             item_count: None,
         };
         let source = crate::comic::PageSource::open(&entry).ok()?;
-        cx.worker()
+        cx.worker
             .decode_page_sync(&source, 0, crate::comic::PageOpts::default(), None)
             .ok()
     }
@@ -172,7 +172,7 @@ impl App {
         }
     }
 
-    pub fn build<C: Context>(&mut self, ui: Ui<'_, C>) {
+    pub fn build(&mut self, ui: Ui<'_, Context>) {
         let mut root = ui.layout(flex::column().align(Align::Stretch));
         root.insert(Rectangle::new().background(color::BG));
 
@@ -180,7 +180,7 @@ impl App {
             let done = splash.build(root.child().item(flex::item().grow()).ui());
             if done {
                 self.splash = None;
-                root.context_mut().request_full_flash();
+                root.context_mut().full_flash = true;
             } else {
                 return;
             }
@@ -191,8 +191,9 @@ impl App {
         let grid_open = self.reader.as_ref().is_some_and(|r| r.grid.is_some());
         if vswipe > 0 && !self.state.controls_open && !grid_open && matches!(self.state.overlay, Overlay::None) {
             self.state.controls_open = true;
-            if root.context_mut().settings().dark_mode {
-                root.context_mut().request_full_flash();
+            let cx = root.context_mut();
+            if cx.settings.dark_mode {
+                cx.full_flash = true;
             }
         }
 
@@ -204,40 +205,31 @@ impl App {
             );
             if !keep {
                 if let Some(reader) = self.reader.take() {
-                    let view = {
-                        let s = root.context_mut().settings();
-                        s.progress.insert(reader.path.clone(), reader.progress());
-                        s.in_reader = false;
-                        if let Some(parent) = reader.path.parent() {
-                            s.dir = parent.to_path_buf();
-                        }
-                        s.view
-                    };
-                    self.browse.show_book_folder(&reader.path, view, root.context_mut().worker());
+                    let cx = root.context_mut();
+                    cx.settings.progress.insert(reader.path.clone(), reader.progress());
+                    cx.settings.in_reader = false;
+                    if let Some(parent) = reader.path.parent() {
+                        cx.settings.dir = parent.to_path_buf();
+                    }
+                    self.browse.show_book_folder(&reader.path, cx.settings.view, cx.worker);
                 }
                 self.browse.history_dirty = true;
-                root.context_mut().request_full_flash();
+                root.context_mut().full_flash = true;
             }
         } else if let Some(entry) = self.browse.build(root.child().item(flex::item().grow()).ui(), hswipe) {
-            let start_page = match root
-                .context_mut()
-                .settings()
-                .progress
-                .get(&entry.path)
-                .copied()
-            {
+            let start_page = match root.context().settings.progress.get(&entry.path).copied() {
                 Some(p) if !p.is_read() => p.page,
                 _ => 0,
             };
-            if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
-                let s = root.context_mut().settings();
+            let cx = root.context_mut();
+            if let Some(prog) = self.open_comic(&entry, start_page, cx.worker) {
                 if let Some(parent) = entry.path.parent() {
-                    s.dir = parent.to_path_buf();
+                    cx.settings.dir = parent.to_path_buf();
                 }
-                s.progress.insert(entry.path.clone(), prog);
-                s.last_book = Some(entry.path);
-                s.in_reader = true;
-                root.context_mut().request_full_flash();
+                cx.settings.progress.insert(entry.path.clone(), prog);
+                cx.settings.last_book = Some(entry.path);
+                cx.settings.in_reader = true;
+                cx.full_flash = true;
             }
         }
 
@@ -289,15 +281,15 @@ impl App {
                     Some(false) => self.state.overlay = Overlay::None,
                     Some(true) => {
                         self.state.overlay = Overlay::None;
-                        if let Some(prog) = self.open_comic(&entry, start_page, root.context_mut().worker()) {
-                            let s = root.context_mut().settings();
+                        let cx = root.context_mut();
+                        if let Some(prog) = self.open_comic(&entry, start_page, cx.worker) {
                             if let Some(parent) = entry.path.parent() {
-                                s.dir = parent.to_path_buf();
+                                cx.settings.dir = parent.to_path_buf();
                             }
-                            s.progress.insert(entry.path.clone(), prog);
-                            s.last_book = Some(entry.path);
-                            s.in_reader = true;
-                            root.context_mut().request_full_flash();
+                            cx.settings.progress.insert(entry.path.clone(), prog);
+                            cx.settings.last_book = Some(entry.path);
+                            cx.settings.in_reader = true;
+                            cx.full_flash = true;
                         }
                     }
                 }

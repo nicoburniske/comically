@@ -4,7 +4,7 @@ use blit_gui::{
     path::{Cap, FillRule, Join, PathBuilder, Stroke},
 };
 
-use crate::platform::Context;
+use crate::platform::{Context, Platform};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
@@ -37,20 +37,20 @@ impl Icon {
     }
 }
 
-impl<C: Context> Content<C> for Icon {
-    fn insert(self, ui: &mut Ui<'_, C>) {
+impl Content<Context> for Icon {
+    fn insert(self, ui: &mut Ui<'_, Context>) {
         let intrinsic = match self.glyph {
             Glyph::Battery(..) => Size::new((self.size * 1.75).round(), self.size),
             _ => Size::new(self.size, self.size),
         };
         ui.fit(Fit::exact(intrinsic));
         ui.paint(move |cx, area| {
-            paint_glyph(cx.context_mut(), area, self.glyph, self.size, self.color)
+            paint_glyph(cx.platform_mut(), area, self.glyph, self.size, self.color)
         });
     }
 }
 
-fn paint_glyph<C: Context>(cx: &mut C, area: LogicalRect, glyph: Glyph, size: f32, color: Color) {
+fn paint_glyph(cx: &mut Platform, area: LogicalRect, glyph: Glyph, size: f32, color: Color) {
     let s = size / 24.0;
     let sw = (2.1 * s).max(1.8);
     let stroke = Stroke::new(sw).cap(Cap::Square).join(Join::Miter);
@@ -338,10 +338,10 @@ pub enum CornerBadge {
     Read,
 }
 
-impl<C: Context> Content<C> for CornerBadge {
-    fn insert(self, ui: &mut Ui<'_, C>) {
+impl Content<Context> for CornerBadge {
+    fn insert(self, ui: &mut Ui<'_, Context>) {
         ui.paint(move |cx, area| {
-            let cx = cx.context_mut();
+            let cx = cx.platform_mut();
             let d = 72.0f32.min(area.width * 0.35).min(area.height * 0.35);
             let rx = area.x + area.width;
             let ty = area.y;

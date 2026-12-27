@@ -1,102 +1,5 @@
-use blit::{LogicalRect, Paint};
-use blit_cpu::{Renderer, Scanline, VecBuffer};
-
 use super::{Context, Settings, blit_cover, new_renderer};
-use crate::{
-    Cli,
-    comic::DecodeWorker,
-    pixel::{Gray8, GrayPage, paint_gray_page},
-};
-
-struct SimContext {
-    renderer: Renderer<VecBuffer<Gray8>, Scanline>,
-    worker: &'static DecodeWorker,
-    brightness: u8,
-    auto_brightness: bool,
-    warmth: u8,
-    settings: Settings,
-    should_quit: bool,
-}
-
-impl blit::Context for SimContext {
-    type Scalar = f32;
-}
-
-impl blit::HasFrameStore for SimContext {
-    fn store(&self) -> &blit::FrameStore {
-        self.renderer.store()
-    }
-
-    fn store_mut(&mut self) -> blit::FrameStoreMut<'_> {
-        self.renderer.store_mut()
-    }
-}
-
-impl blit_gui::Context for SimContext {
-    fn text(&mut self) -> &mut dyn blit_gui::text::TextSystem {
-        self.renderer.text()
-    }
-}
-
-impl<T> Paint<T> for SimContext
-where
-    Renderer<VecBuffer<Gray8>, Scanline>: Paint<T, Scalar = f32>,
-{
-    fn paint(&mut self, bounds: LogicalRect, command: &T) {
-        self.renderer.paint(bounds, command);
-    }
-}
-
-impl Paint<GrayPage> for SimContext {
-    fn paint(&mut self, bounds: LogicalRect, command: &GrayPage) {
-        paint_gray_page(&mut self.renderer, bounds, command, false);
-    }
-}
-
-impl Context for SimContext {
-    fn brightness(&self) -> u8 {
-        self.brightness
-    }
-
-    fn set_brightness(&mut self, value: u8) {
-        self.brightness = value.min(24);
-        eprintln!("sim: brightness = {}/24", self.brightness);
-    }
-
-    fn auto_brightness(&self) -> Option<bool> {
-        Some(self.auto_brightness)
-    }
-
-    fn set_auto_brightness(&mut self, enabled: bool) {
-        self.auto_brightness = enabled;
-        eprintln!("sim: auto_brightness = {}", self.auto_brightness);
-    }
-
-    fn warmth(&self) -> u8 {
-        self.warmth
-    }
-
-    fn set_warmth(&mut self, value: u8) {
-        self.warmth = value.min(24);
-        eprintln!("sim: warmth = {}/24", self.warmth);
-    }
-
-    fn battery(&self) -> Option<(u8, bool)> {
-        Some((84, true))
-    }
-
-    fn settings(&mut self) -> &mut Settings {
-        &mut self.settings
-    }
-
-    fn worker(&self) -> &DecodeWorker {
-        self.worker
-    }
-
-    fn quit(&mut self) {
-        self.should_quit = true;
-    }
-}
+use crate::Cli;
 
 pub fn run(cli: Cli) -> Result<(), String> {
     window::run(cli)
@@ -123,15 +26,18 @@ mod window {
         window::{Window, WindowAttributes, WindowId},
     };
 
-    use super::SimContext;
+    use super::Context;
     use crate::{Cli, app::App};
 
     struct SimApp {
         panel_w: u32,
         panel_h: u32,
         app: App,
-        tree: Tree<SimContext>,
-        cx: SimContext,
+        tree: Tree<Context>,
+        cx: Context,
+        hw_brightness: u8,
+        hw_auto: Option<bool>,
+        hw_warmth: u8,
         window: Option<Arc<Window>>,
         surface: Option<Surface<Arc<Window>, Arc<Window>>>,
         win_w: u32,
@@ -159,7 +65,7 @@ mod window {
                 &mut self.cx,
                 self.start.elapsed(),
                 input,
-                |ui: Ui<'_, SimContext>| self.app.build(ui),
+                |ui: Ui<'_, Context>| self.app.build(ui),
             );
             self.tree.layout(&mut self.cx);
 
@@ -169,9 +75,24 @@ mod window {
                     &mut self.cx,
                     self.start.elapsed(),
                     Input::None,
-                    |ui: Ui<'_, SimContext>| self.app.build(ui),
+                    |ui: Ui<'_, Context>| self.app.build(ui),
                 );
                 self.tree.layout(&mut self.cx);
+            }
+
+            if self.cx.brightness != self.hw_brightness {
+                self.hw_brightness = self.cx.brightness;
+                eprintln!("sim: brightness = {}/24", self.hw_brightness);
+            }
+            if self.cx.auto_brightness != self.hw_auto {
+                self.hw_auto = self.cx.auto_brightness;
+                if let Some(enabled) = self.hw_auto {
+                    eprintln!("sim: auto_brightness = {enabled}");
+                }
+            }
+            if self.cx.warmth != self.hw_warmth {
+                self.hw_warmth = self.cx.warmth;
+                eprintln!("sim: warmth = {}/24", self.hw_warmth);
             }
 
             self.tree.paint(
@@ -192,7 +113,7 @@ mod window {
                 return;
             };
 
-            let src = self.cx.renderer.buffer().pixels();
+            let src = self.cx.renderer.buffer_mut();
             let bright = 0.65 + 0.35 * (f32::from(self.cx.brightness) / 24.0);
             let warm = f32::from(self.cx.warmth) / 24.0;
             let g_scale = 1.0 - 0.10 * warm;
@@ -212,7 +133,7 @@ mod window {
 
             for wy in 0..wh {
                 let py = (wy * ph) / wh.max(1);
-                let srow = &src[py * pw..(py + 1) * pw];
+                let srow = blit_cpu::PixelBuffer::line_mut(src, py);
                 let drow = &mut buffer[wy * ww..(wy + 1) * ww];
                 for (wx, dst) in drow.iter_mut().enumerate() {
                     let px = (wx * pw) / ww.max(1);
@@ -365,17 +286,21 @@ mod window {
         let worker = crate::comic::DecodeWorker::spawn((cli.width, cli.height), move || {
             let _ = proxy.send_event(());
         });
-        let renderer = super::new_renderer(
-            super::VecBuffer::<super::Gray8>::new(cli.width as usize, cli.height as usize),
-            cli.font_path.as_deref(),
-        )?;
-        let cx = SimContext {
+        let (w, h) = (cli.width as usize, cli.height as usize);
+        let pixels: &'static mut [u8] = vec![255u8; w * h].leak();
+        // safety: leaked slice stays valid for the lifetime of the simulator process
+        let renderer = unsafe {
+            super::new_renderer(std::ptr::NonNull::from(pixels).cast(), w, h, w, cli.font_path.as_deref())?
+        };
+        let cx = Context {
             renderer,
             worker,
-            brightness: 12,
-            auto_brightness: false,
-            warmth: 6,
             settings,
+            brightness: 12,
+            auto_brightness: Some(false),
+            warmth: 6,
+            battery: Some((84, true)),
+            full_flash: false,
             should_quit: false,
         };
         let mut app = App::new(initial_dir);
@@ -388,6 +313,9 @@ mod window {
             panel_h: cli.height,
             app,
             tree,
+            hw_brightness: cx.brightness,
+            hw_auto: cx.auto_brightness,
+            hw_warmth: cx.warmth,
             cx,
             window: None,
             surface: None,
