@@ -9,7 +9,7 @@ use blit_tui::{
         block::{Block, Border, BorderStyle, Title, TitlePosition},
         tint::Tint,
     },
-    TuiContext, Ui,
+    Platform, Ui,
 };
 
 pub fn panel(title: &str) -> Block<'_> {
@@ -130,10 +130,10 @@ pub fn adjuster(
 
 pub struct SelectedRow;
 
-impl Content<TuiContext> for SelectedRow {
+impl Content<Platform> for SelectedRow {
     fn insert(self, ui: &mut Ui<'_>) {
         ui.paint(|cx, area| {
-            cx.context_mut()
+            cx.platform_mut()
                 .renderer
                 .cells(area)
                 .clear(Cell::new(' ').style(CellStyle::new().attributes(TextAttributes::INVERSE)));

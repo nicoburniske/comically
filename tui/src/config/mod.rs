@@ -20,7 +20,7 @@ use blit_tui::{
         scroll::{Scroll, ScrollState},
         tint::Tint,
     },
-    Image, TuiContext, Ui, WakeHandle,
+    Image, Platform, Ui, WakeHandle,
 };
 use comically_core::{
     comic_archive, image_processor, ComicConfig, ImageFormat, OutputFormat, PngCompression,
@@ -1030,7 +1030,7 @@ impl ConfigState {
         }
     }
 
-    pub fn handle_preview(&mut self, event: PreviewEvent, context: &mut TuiContext) {
+    pub fn handle_preview(&mut self, event: PreviewEvent, platform: &mut Platform) {
         // stale results still describe their file, matched by path since refresh reorders
         if let Some((file, _)) = self
             .files
@@ -1052,7 +1052,7 @@ impl ConfigState {
                     file: event.file,
                     page: data.page,
                     total_pages: data.total_pages,
-                    image: context.renderer.create_image(data.image),
+                    image: platform.renderer.create_image(data.image),
                 })
             }
             Err(error) => self.preview.error = Some(error),

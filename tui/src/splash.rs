@@ -5,7 +5,7 @@ use blit_tui::{
     layout::{absolute, absolute::Anchor},
     text::{HorizontalAlign, Text, TextOptions},
     widgets::block::{Block, Border, BorderStyle},
-    TuiContext, Ui,
+    Platform, Ui,
 };
 use image::GrayImage;
 use std::rc::Rc;
@@ -77,11 +77,11 @@ struct SplashImage {
     brightness: f32,
 }
 
-impl Content<TuiContext> for SplashImage {
+impl Content<Platform> for SplashImage {
     fn insert(self, ui: &mut Ui<'_>) {
         ui.paint(move |cx, area| {
-            let context = cx.context_mut();
-            let cell = context.renderer.cell_size();
+            let platform = cx.platform_mut();
+            let cell = platform.renderer.cell_size();
             let aspect = self.image.width() as f32 * cell.height as f32
                 / (self.image.height() as f32 * cell.width as f32);
             let width = ((area.height as f32 * aspect).round() as i32)
@@ -90,7 +90,7 @@ impl Content<TuiContext> for SplashImage {
             let height = ((area.width as f32 / aspect).round() as i32)
                 .min(area.height)
                 .max(0);
-            let mut cells = context.renderer.cells(area);
+            let mut cells = platform.renderer.cells(area);
             cells.clear(Cell::new(' '));
             if width == 0 || height == 0 {
                 return;

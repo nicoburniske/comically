@@ -18,7 +18,7 @@ use blit_tui::{
         VerticalAlign,
     },
     widgets::block::{Block, Border, BorderSides},
-    Session, TuiContext, Ui, WakeHandle,
+    Platform, Session, Ui, WakeHandle,
 };
 use clap::Parser;
 use comically_core::{process_file, ProgressEvent};
@@ -68,7 +68,7 @@ pub fn run(
     let output_dir = output_dir.unwrap_or_else(|| input_dir.join("comically"));
     std::fs::create_dir_all(&output_dir)?;
     let (tx, rx) = mpsc::channel();
-    let mut context = TuiContext::default();
+    let mut platform = Platform::default();
     let mut session = Session::new()?;
     let wake = session.wake_handle();
     let mut app = App {
@@ -84,7 +84,7 @@ pub fn run(
         rx,
         wake,
     };
-    while session.pump(&mut context, |ui| app.build(ui))? {}
+    while session.pump(&mut platform, |ui| app.build(ui))? {}
     Ok(())
 }
 
